@@ -60,6 +60,8 @@
   #elem .titulo { font-weight: 600; padding-bottom: 6px; }
   #elem .fila2 { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; align-items: center; }
   #elem button, #ficha button { padding: 6px 12px; font-size: 14px; border-radius: 9px; }
+  #elem input[type=search] { width: 100%; box-sizing: border-box; font: inherit; padding: 6px 8px; border-radius: 8px; background: #161b22; color: #fff; border: 1px solid #30363d; margin: 4px 0; }
+  #elem input[type=search]:focus-visible { outline: 2px solid #79c0ff; outline-offset: 2px; }
   #elem select { width: 100%; font: inherit; padding: 6px; border-radius: 8px; background: #161b22; color: #fff; border: 1px solid #30363d; margin: 4px 0; }
   #elem .fila { display: flex; align-items: center; gap: 6px; padding: 4px 0; border-top: 1px solid rgba(255,255,255,.08); }
   #elem .fila.sel { background: rgba(255,255,255,.08); }
@@ -158,6 +160,7 @@
       <button id="btnAddObj" class="sec">+ Objeto 3D</button>
     </div>
     <div class="fila2" id="elemTipos"></div>
+    <input id="elemBuscar" type="search" placeholder="Buscar en títulos, textos y etiquetas" autocomplete="off">
     <select id="elemEtiqueta"></select>
     <div id="elemLista"></div>
     <div class="fila2" id="elemArchivo">
@@ -888,12 +891,12 @@ function refrescarLista() {
         fila.className = 'fila' + (m.vis ? '' : ' oculta');
         const cb = document.createElement('input');
         cb.type = 'checkbox'; cb.checked = m.vis; cb.id = 'med' + i;
-        cb.addEventListener('change', () => { m.vis = cb.checked; refrescarLista(); });
+        cb.addEventListener('change', () => { m.vis = cb.checked; sucio = true; refrescarLista(); });
         const et = document.createElement('label');
         et.htmlFor = cb.id; et.textContent = (i + 1) + ' · ' + fmt(largo(m));
         const x = document.createElement('button');
         x.className = 'sec'; x.textContent = '×'; x.title = 'Borrar esta medida';
-        x.addEventListener('click', () => { medidas.splice(i, 1); resaltada = -1; actualizarBotonesMedicion(); });
+        x.addEventListener('click', () => { medidas.splice(i, 1); sucio = true; resaltada = -1; actualizarBotonesMedicion(); });
         fila.addEventListener('mouseenter', () => { resaltada = i; });
         fila.addEventListener('mouseleave', () => { resaltada = -1; });
         fila.append(cb, et, x);
@@ -909,7 +912,7 @@ function tomarPunto(px, py) {
         estado('Primer punto puesto. Toca el segundo punto.');
     } else {
         const dist = Math.hypot(p[0] - pendiente[0], p[1] - pendiente[1], p[2] - pendiente[2]);
-        medidas.push({ a: pendiente, b: p, vis: true });
+        medidas.push({ a: pendiente, b: p, vis: true }); sucio = true;
         pendiente = null;
         previo = null;
         estado('Medida ' + medidas.length + ': ' + fmt(dist) + '. Toca otro punto para seguir midiendo.');
@@ -922,8 +925,8 @@ $('btnMedir').addEventListener('click', () => {
     else estado(midiendo ? 'Medir: toca dos puntos del modelo. Arrastra para mover la vista.' : 'Medición desactivada.');
     actualizarBotonesMedicion();
 });
-$('btnDeshacer').addEventListener('click', () => { if (pendiente) { pendiente = null; previo = null; } else medidas.pop(); actualizarBotonesMedicion(); });
-$('btnBorrar').addEventListener('click', () => { medidas.length = 0; pendiente = null; previo = null; actualizarBotonesMedicion(); });
+$('btnDeshacer').addEventListener('click', () => { if (pendiente) { pendiente = null; previo = null; } else { medidas.pop(); sucio = true; } actualizarBotonesMedicion(); });
+$('btnBorrar').addEventListener('click', () => { medidas.length = 0; sucio = true; pendiente = null; previo = null; actualizarBotonesMedicion(); });
 function fijarEje(i) {
     ejeFijo = ejeFijo === i ? -1 : i;
     estado(ejeFijo < 0 ? 'Eje libre.' : 'Eje ' + EJES[i][3] + ' fijado: la medida sigue solo ese eje. Vuelve a tocarlo para soltarlo.');
@@ -978,7 +981,9 @@ const ICONO = { nota: '✎', imagen: '▣', objeto: '◆' };
 const NOMBRE_TIPO = { nota: 'Nota', imagen: 'Imagen', objeto: 'Objeto 3D' };
 const COLOR_TIPO = { nota: COLORES[0], imagen: COLORES[1], objeto: COLORES[2] };
 const pines = [];         // pines dibujados en el último cuadro, para saber cuál se tocó
-const visible = (it) => filtroTipo[it.tipo] && (!filtroEtiqueta || it.etiqueta === filtroEtiqueta);
+let textoBusca = '';
+const norm = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const visible = (it) => filtroTipo[it.tipo] && (!filtroEtiqueta || it.etiqueta === filtroEtiqueta) && (!textoBusca || norm(it.titulo + ' ' + it.texto + ' ' + it.etiqueta).includes(textoBusca));
 const el = (tag, props = {}, ...hijos) => { const e = document.createElement(tag); Object.assign(e, props); e.append(...hijos); return e; };
 const porId = (id) => elementos.find((e) => e.id === id);
 // Botón de dos toques para borrar: el primero pide confirmar
@@ -1055,7 +1060,7 @@ function refrescarElem() {
         if (EDITAR) { const x = el('button', { className: 'sec' }); dobleToque(x, '×', () => borrarElemento(it.id)); x.title = 'Borrar'; fila.append(x); }
         L.appendChild(fila);
     });
-    if (!L.children.length) L.append(el('div', { className: 'tag', style: 'color:#8b949e;padding:6px 0', textContent: elementos.length ? 'Ningún elemento con estos filtros.' : 'Todavía no hay elementos. Usa + Nota, + Imagen o + Objeto 3D para empezar.' }));
+    if (!L.children.length) L.append(el('div', { className: 'tag', style: 'color:#8b949e;padding:6px 0', textContent: elementos.length ? 'Ningún elemento con esta búsqueda o estos filtros.' : 'Todavía no hay elementos. Usa + Nota, + Imagen o + Objeto 3D para empezar.' }));
 }
 function cerrarFicha() { abierto = null; $('ficha').style.display = 'none'; refrescarElem(); }
 
@@ -1236,7 +1241,7 @@ window.addEventListener('keydown', (e) => {
 
 // Archivo de anotaciones
 function armarDatos() {
-    return { version: 1, fuente: modoAplicado || undefined, recorrido: vistas.length ? vistas.map((v) => ({ titulo: v.titulo, texto: v.texto, dentro: v.dentro, pos: v.pos.map((x) => +x.toFixed(3)), yaw: +v.yaw.toFixed(1), pitch: +v.pitch.toFixed(1), dist: v.dist != null ? +v.dist.toFixed(3) : undefined })) : undefined, elementos: elementos.map((e) => ({ tipo: e.tipo, pos: e.pos.map((v) => +v.toFixed(3)), titulo: e.titulo, texto: e.texto, etiqueta: e.etiqueta, color: e.color, img: e.img, archivo: e.archivo, escala: e.tipo === 'objeto' ? e.escala : undefined, giro: e.tipo === 'objeto' ? e.giro : undefined })) };
+    return { version: 1, fuente: modoAplicado || undefined, medidas: medidas.length ? medidas.map((m) => ({ a: m.a.map((v) => +v.toFixed(4)), b: m.b.map((v) => +v.toFixed(4)), vis: !!m.vis })) : undefined, recorrido: vistas.length ? vistas.map((v) => ({ titulo: v.titulo, texto: v.texto, dentro: v.dentro, pos: v.pos.map((x) => +x.toFixed(3)), yaw: +v.yaw.toFixed(1), pitch: +v.pitch.toFixed(1), dist: v.dist != null ? +v.dist.toFixed(3) : undefined })) : undefined, elementos: elementos.map((e) => ({ tipo: e.tipo, pos: e.pos.map((v) => +v.toFixed(3)), titulo: e.titulo, texto: e.texto, etiqueta: e.etiqueta, color: e.color, img: e.img, archivo: e.archivo, escala: e.tipo === 'objeto' ? e.escala : undefined, giro: e.tipo === 'objeto' ? e.giro : undefined })) };
 }
 function guardarJson() {
     const datos = armarDatos();
@@ -1252,6 +1257,11 @@ function cargarJson(texto) {
     if (!Array.isArray(lista)) throw new Error('formato');
     vistas.length = 0; vistaSel = -1;
     if (Array.isArray(d.recorrido)) for (const r of d.recorrido) if (Array.isArray(r.pos) && r.pos.length >= 3) vistas.push({ titulo: String(r.titulo || ''), texto: String(r.texto || ''), dentro: !!r.dentro, pos: r.pos.slice(0, 3).map(Number), yaw: Number(r.yaw) || 0, pitch: Number(r.pitch) || 0, dist: r.dist != null ? Number(r.dist) : undefined });
+    if (Array.isArray(d.medidas)) {
+        medidas.length = 0; pendiente = null; previo = null;
+        for (const m of d.medidas) if (Array.isArray(m.a) && Array.isArray(m.b) && m.a.length >= 3 && m.b.length >= 3) medidas.push({ a: m.a.slice(0, 3).map(Number), b: m.b.slice(0, 3).map(Number), vis: m.vis !== false });
+        actualizarBotonesMedicion(); refrescarLista();
+    }
     refrescarVistas();
     elementos.slice().forEach((e) => { if (e.ent) e.ent.destroy(); });
     elementos.length = 0;
@@ -1311,6 +1321,7 @@ window.addEventListener('beforeunload', (e) => { guardarBorrador(); if (sucio &&
         cb.addEventListener('change', () => { filtroTipo[t] = cb.checked; aplicarFiltros(); });
         caja.append(el('label', { className: 'chip' }, cb, n));
     });
+    $('elemBuscar').addEventListener('input', () => { textoBusca = norm($('elemBuscar').value.trim()); aplicarFiltros(); });
     $('elemEtiqueta').addEventListener('change', () => { filtroEtiqueta = $('elemEtiqueta').value; aplicarFiltros(); });
     if (!EDITAR) { $('elemAgregar').style.display = 'none'; $('btnGuardarJson').style.display = 'none'; $('btnCargarJson').style.display = 'none'; $('btnDescartar').style.display = 'none'; }
     $('btnElem').addEventListener('click', () => {

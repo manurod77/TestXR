@@ -56,6 +56,12 @@
     <button id="btnMedir" class="sec">Medir</button>
     <button id="btnDeshacer" class="sec" disabled>Deshacer</button>
     <button id="btnBorrar" class="sec" disabled>Borrar medidas</button>
+    <div id="grupoMedir" style="display:none; gap:8px; flex-wrap:wrap">
+      <button id="btnEjeX" class="sec">Eje X</button>
+      <button id="btnEjeY" class="sec">Eje Y</button>
+      <button id="btnEjeZ" class="sec">Eje Z</button>
+      <button id="btnRecto" class="sec">Recto (Shift)</button>
+    </div>
     <button id="btnCaptura" class="sec">Captura</button>
   </div>
   <div id="controlesAR">
@@ -633,6 +639,22 @@ const ctx = capa.getContext('2d');
 let midiendo = false;
 const medidas = [];      // cada una: { a: [x,y,z], b: [x,y,z] } en metros del modelo
 let pendiente = null;    // primer punto de una medida a medias
+let previo = null;       // segundo punto provisional (sigue al cursor)
+let ejeFijo = -1;        // -1 libre; 0, 1, 2 = medir solo a lo largo de X, Y (vertical) o Z
+let rectoFijo = false;   // botón "Recto": igual que mantener Shift
+let shiftOn = false;
+const EJES = [[1, 0, 0, 'X', '#f85149'], [0, 1, 0, 'Y', '#3fb950'], [0, 0, 1, 'Z', '#58a6ff']];
+
+// Aplica la restricción al segundo punto: sobre un eje fijado, o con Shift/Recto al eje más cercano a la dirección del cursor
+function restringir(a, p) {
+    const v = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+    let e = ejeFijo;
+    if (e < 0 && (shiftOn || rectoFijo)) e = Math.abs(v[0]) >= Math.abs(v[1]) && Math.abs(v[0]) >= Math.abs(v[2]) ? 0 : (Math.abs(v[1]) >= Math.abs(v[2]) ? 1 : 2);
+    if (e < 0) return p;
+    const q = a.slice();
+    q[e] += v[e];
+    return q;
+}
 const fmt = (m) => (m >= 1 ? m.toFixed(2) + ' m' : Math.round(m * 100) + ' cm');
 const aMundo = (p) => new pc.Vec3(p[0] * ESCALA, p[1] * ESCALA, p[2] * ESCALA);
 
@@ -660,12 +682,16 @@ function puntoBajoPantalla(px, py) {
 function actualizarBotonesMedicion() {
     $('btnMedir').textContent = midiendo ? 'Dejar de medir' : 'Medir';
     $('btnMedir').classList.toggle('on', midiendo);
+    $('grupoMedir').style.display = midiendo ? 'flex' : 'none';
+    ['btnEjeX', 'btnEjeY', 'btnEjeZ'].forEach((id, i) => $(id).classList.toggle('on', ejeFijo === i));
+    $('btnRecto').classList.toggle('on', rectoFijo);
     $('btnDeshacer').disabled = !(medidas.length || pendiente);
     $('btnBorrar').disabled = !(medidas.length || pendiente);
 }
 function tomarPunto(px, py) {
-    const p = puntoBajoPantalla(px, py);
+    let p = puntoBajoPantalla(px, py);
     if (!p) { estado('No se encontró superficie en ese punto. Toca sobre el modelo.'); return; }
+    if (pendiente) p = restringir(pendiente, p);
     if (!pendiente) {
         pendiente = p;
         estado('Primer punto puesto. Toca el segundo punto.');
@@ -673,6 +699,7 @@ function tomarPunto(px, py) {
         const dist = Math.hypot(p[0] - pendiente[0], p[1] - pendiente[1], p[2] - pendiente[2]);
         medidas.push({ a: pendiente, b: p });
         pendiente = null;
+        previo = null;
         estado('Medida ' + medidas.length + ': ' + fmt(dist) + '. Toca otro punto para seguir midiendo.');
     }
     actualizarBotonesMedicion();
@@ -683,8 +710,30 @@ $('btnMedir').addEventListener('click', () => {
     else estado(midiendo ? 'Medir: toca dos puntos del modelo. Arrastra para mover la vista.' : 'Medición desactivada.');
     actualizarBotonesMedicion();
 });
-$('btnDeshacer').addEventListener('click', () => { if (pendiente) pendiente = null; else medidas.pop(); actualizarBotonesMedicion(); });
-$('btnBorrar').addEventListener('click', () => { medidas.length = 0; pendiente = null; actualizarBotonesMedicion(); });
+$('btnDeshacer').addEventListener('click', () => { if (pendiente) { pendiente = null; previo = null; } else medidas.pop(); actualizarBotonesMedicion(); });
+$('btnBorrar').addEventListener('click', () => { medidas.length = 0; pendiente = null; previo = null; actualizarBotonesMedicion(); });
+function fijarEje(i) {
+    ejeFijo = ejeFijo === i ? -1 : i;
+    estado(ejeFijo < 0 ? 'Eje libre.' : 'Eje ' + EJES[i][3] + ' fijado: la medida sigue solo ese eje. Vuelve a tocarlo para soltarlo.');
+    actualizarBotonesMedicion();
+}
+$('btnEjeX').addEventListener('click', () => fijarEje(0));
+$('btnEjeY').addEventListener('click', () => fijarEje(1));
+$('btnEjeZ').addEventListener('click', () => fijarEje(2));
+$('btnRecto').addEventListener('click', () => { rectoFijo = !rectoFijo; estado(rectoFijo ? 'Recto activado: la medida se alinea al eje más cercano.' : 'Recto desactivado.'); actualizarBotonesMedicion(); });
+window.addEventListener('keydown', (e) => {
+    if (e.key === 'Shift') shiftOn = true;
+    else if (midiendo && ['x', 'y', 'z'].includes(e.key.toLowerCase())) fijarEje('xyz'.indexOf(e.key.toLowerCase()));
+    else if (e.key === 'Escape' && pendiente) { pendiente = null; previo = null; actualizarBotonesMedicion(); }
+});
+window.addEventListener('keyup', (e) => { if (e.key === 'Shift') shiftOn = false; });
+window.addEventListener('blur', () => { shiftOn = false; });
+// El segundo punto provisional sigue al cursor (solo con mouse)
+canvas.addEventListener('pointermove', (e) => {
+    if (!midiendo || !pendiente || e.buttons) return;
+    const p = puntoBajoPantalla(e.clientX, e.clientY);
+    previo = p ? restringir(pendiente, p) : null;
+});
 
 // Un toque corto (sin arrastre) con la medición activa pone un punto
 let toque = null;
@@ -700,21 +749,48 @@ function dibujarMedidas() {
     const k = canvas.width / Math.max(1, canvas.clientWidth);
     ctx.setTransform(k, 0, 0, k, 0, 0);
     ctx.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight);
-    if (app.xr.active || (!medidas.length && !pendiente)) return;
+    if (app.xr.active) return;
     const camPos = cam.getPosition();
     const adelante = cam.forward;
+    ctx.font = '600 14px system-ui, Segoe UI, Roboto, sans-serif';
+    ctx.textBaseline = 'middle';
+    // Sistema de ejes: cómo se ven X, Y y Z desde la cámara actual
+    {
+        const cx = canvas.clientWidth - 58, cy = canvas.clientHeight - 112, L = 36, der = cam.right, arr = cam.up;
+        ctx.fillStyle = 'rgba(13,17,23,.6)'; ctx.beginPath(); ctx.arc(cx, cy, L + 14, 0, Math.PI * 2); ctx.fill();
+        ctx.textAlign = 'center'; ctx.lineCap = 'round';
+        EJES.forEach(([x, y, z, nombre, color], i) => {
+            const sx = (x * der.x + y * der.y + z * der.z) * L, sy = -(x * arr.x + y * arr.y + z * arr.z) * L;
+            ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + sx, cy + sy);
+            ctx.lineWidth = ejeFijo === i ? 5 : 3; ctx.strokeStyle = color; ctx.stroke();
+            ctx.fillStyle = color; ctx.fillText(nombre, cx + sx * 1.3, cy + sy * 1.3);
+        });
+    }
+    if (!medidas.length && !pendiente) return;
+    // Proyecta un punto a la pantalla; null si está detrás de la cámara
     const proyectar = (p) => {
         const w = aMundo(p);
-        if (w.clone().sub(camPos).dot(adelante) < 0.05) return null;   // detrás de la cámara
+        if (w.clone().sub(camPos).dot(adelante) < 0.05) return null;
         const s = cam.camera.worldToScreen(w);
         return { x: s.x, y: s.y };
+    };
+    // Recta infinita (muy larga) por p con dirección d: se recorta contra el plano de la cámara y se proyecta
+    const rectaGuia = (p, d, color) => {
+        const L = 40;
+        let a = aMundo([p[0] - d[0] * L, p[1] - d[1] * L, p[2] - d[2] * L]), b = aMundo([p[0] + d[0] * L, p[1] + d[1] * L, p[2] + d[2] * L]);
+        const da = a.clone().sub(camPos).dot(adelante), db = b.clone().sub(camPos).dot(adelante), cerca = 0.1;
+        if (da < cerca && db < cerca) return;
+        const a0 = a.clone(), b0 = b.clone(), t = (cerca - da) / (db - da);
+        if (da < cerca) a = new pc.Vec3().lerp(a0, b0, t);
+        if (db < cerca) b = new pc.Vec3().lerp(a0, b0, t);
+        const qa = cam.camera.worldToScreen(a), qb = cam.camera.worldToScreen(b);
+        ctx.setLineDash([10, 8]); ctx.lineWidth = 2; ctx.strokeStyle = color;
+        ctx.beginPath(); ctx.moveTo(qa.x, qa.y); ctx.lineTo(qb.x, qb.y); ctx.stroke(); ctx.setLineDash([]);
     };
     const punto = (q, color) => {
         ctx.beginPath(); ctx.arc(q.x, q.y, 6, 0, Math.PI * 2);
         ctx.fillStyle = color; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#0d1117'; ctx.stroke();
     };
-    ctx.font = '600 14px system-ui, Segoe UI, Roboto, sans-serif';
-    ctx.textBaseline = 'middle';
     medidas.forEach((m, i) => {
         const qa = proyectar(m.a), qb = proyectar(m.b);
         const dist = Math.hypot(m.a[0] - m.b[0], m.a[1] - m.b[1], m.a[2] - m.b[2]);
@@ -730,7 +806,23 @@ function dibujarMedidas() {
             ctx.fillStyle = '#f2cc60'; ctx.textAlign = 'center'; ctx.fillText(txt, mx, my);
         }
     });
-    if (pendiente) { const q = proyectar(pendiente); if (q) punto(q, '#58a6ff'); }
+    if (pendiente) {
+        const q = proyectar(pendiente);
+        if (ejeFijo >= 0) rectaGuia(pendiente, EJES[ejeFijo], EJES[ejeFijo][4]);
+        if (previo) {
+            const qp = proyectar(previo);
+            if (q && qp) {
+                const dist = Math.hypot(previo[0] - pendiente[0], previo[1] - pendiente[1], previo[2] - pendiente[2]);
+                ctx.setLineDash([6, 6]); ctx.lineWidth = 2.5; ctx.strokeStyle = '#58a6ff';
+                ctx.beginPath(); ctx.moveTo(q.x, q.y); ctx.lineTo(qp.x, qp.y); ctx.stroke(); ctx.setLineDash([]);
+                punto(qp, '#58a6ff');
+                const txt = fmt(dist), w = ctx.measureText(txt).width + 14, mx = (q.x + qp.x) / 2, my = (q.y + qp.y) / 2;
+                ctx.fillStyle = 'rgba(13,17,23,.88)'; ctx.fillRect(mx - w / 2, my - 12, w, 24);
+                ctx.fillStyle = '#58a6ff'; ctx.textAlign = 'center'; ctx.fillText(txt, mx, my);
+            }
+        }
+        if (q) punto(q, '#58a6ff');
+    }
     // Lista de medidas (también queda en la captura)
     if (medidas.length) {
         ctx.textAlign = 'left';

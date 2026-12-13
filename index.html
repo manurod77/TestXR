@@ -720,8 +720,11 @@ app.xr.on('end', () => {
 
 /* ---------- Teclado: W A S D (mover), E / Q (subir / bajar) ---------- */
 const teclas = new Set();
+// Mientras se escribe en un campo de texto (título, etiqueta, nota) las teclas de la escena no actúan ni bloquean la letra
+const escribiendo = (e) => { const t = e.target; return !!t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && /^(text|search|number|email|url)$/.test(t.type)) || t.isContentEditable); };
 const TECLA_DE_CODIGO = { KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd', KeyQ: 'q', KeyE: 'e' };   // por posición física, no por letra
 window.addEventListener('keydown', (e) => {
+    if (escribiendo(e)) { teclas.clear(); return; }
     if (e.ctrlKey || e.altKey || e.metaKey) { teclas.clear(); return; }   // atajos del navegador: no mover
     const k = TECLA_DE_CODIGO[e.code];
     if (k) { teclas.add(k); e.preventDefault(); }
@@ -878,6 +881,7 @@ $('btnEjeY').addEventListener('click', () => fijarEje(2));
 $('btnEjeZ').addEventListener('click', () => fijarEje(1));
 $('btnRecto').addEventListener('click', () => { rectoFijo = !rectoFijo; estado(rectoFijo ? 'Recto activado: la medida se alinea al eje más cercano.' : 'Recto desactivado.'); actualizarBotonesMedicion(); });
 window.addEventListener('keydown', (e) => {
+    if (escribiendo(e)) return;
     if (e.key === 'Shift') shiftOn = true;
     else if (midiendo && e.key.toLowerCase() in EJE_DE_TECLA) fijarEje(EJE_DE_TECLA[e.key.toLowerCase()]);
     else if (e.key === 'Escape' && pendiente) { pendiente = null; previo = null; actualizarBotonesMedicion(); }
@@ -1409,7 +1413,7 @@ function quitarPelota() {
 $('btnPelota').addEventListener('click', lanzarPelota);
 $('btnModo').addEventListener('click', () => { modo = modoEfectivo() === 'splat' ? 'malla' : 'splat'; aplicarModo(); });
 $('btnQuitarPelota').addEventListener('click', quitarPelota);
-window.addEventListener('keydown', (e) => { if (e.code === 'KeyF' && !e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey) lanzarPelota(); });
+window.addEventListener('keydown', (e) => { if (!escribiendo(e) && e.code === 'KeyF' && !e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey) lanzarPelota(); });
 
 // Normal de contacto: hacia afuera de los puntos de la superficie de la pelota que tocan algo sólido (null si no toca nada)
 function normalContacto(p) {

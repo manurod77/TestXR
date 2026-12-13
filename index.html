@@ -45,6 +45,12 @@
   #lista .fila label { flex: 1; cursor: pointer; white-space: nowrap; }
   #lista .fila input { width: 18px; height: 18px; margin: 0; }
   #lista .fila button { padding: 1px 9px; font-size: 15px; border-radius: 8px; }
+  #ajustes { display: none; position: absolute; right: 12px; bottom: 180px; width: min(300px, calc(100% - 24px)); max-height: 55vh; overflow: auto; background: rgba(13,17,23,.92); border-radius: 12px; padding: 10px 14px; font-size: 14px; }
+  #ajustes .titulo { font-weight: 600; padding-bottom: 4px; }
+  #ajustes .fila { margin: 8px 0; }
+  #ajustes .cab { display: flex; justify-content: space-between; }
+  #ajustes input[type=range] { width: 100%; }
+  #ajustes label.casilla { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
   #controlesAR { display: none; position: absolute; right: 12px; top: 70px; flex-direction: column; gap: 8px; }
   #controlesAR button { min-width: 120px; }
 </style>
@@ -70,6 +76,7 @@
       <button id="btnRecto" class="sec">Recto (Shift)</button>
     </div>
     <button id="btnCaptura" class="sec">Captura</button>
+    <button id="btnAjustes" class="sec">Ajustes</button>
   </div>
   <div id="controlesAR">
     <button id="arMas" class="sec">Más grande</button>
@@ -79,6 +86,7 @@
     <button id="arSalir" class="sec">Salir de AR</button>
   </div>
   <div id="lista"></div>
+  <div id="ajustes"></div>
   <div id="estado">Cargando el motor…</div>
 </div>
 
@@ -100,7 +108,12 @@ const INICIO_Z = isFinite(INICIO[1]) ? INICIO[1] : 0;
 const INICIO_DADO = params.has('inicio');
 const ini = { x: INICIO_X, z: INICIO_Z, piso: 0 };   // punto de arranque (metros del modelo); piso = altura del suelo ahí
 const DENTRO = params.get('dentro') !== '0';   // por defecto se entra al espacio; ?dentro=0 da la vista exterior
-const OJOS = parseFloat(params.get('ojos')) || 1.6;
+let OJOS = parseFloat(params.get('ojos')) || 1.6;
+
+/* ---------- Ajustes de navegación (se recuerdan en este navegador) ---------- */
+const AJ_BASE = { velocidad: 2, suavidad: 0.5, sensibilidad: 0.3, rueda: 1, fov: 60, invV: false, invH: false };
+const AJ = { ...AJ_BASE };
+try { Object.assign(AJ, JSON.parse(localStorage.getItem('visorXR_ajustes') || '{}')); } catch (e) { /* sin almacenamiento: se usan los valores base */ }
 
 const $ = (id) => document.getElementById(id);
 const estado = (t) => { $('estado').textContent = t; };
@@ -126,7 +139,7 @@ const rig = new pc.Entity('rig');
 const cam = new pc.Entity('camara');
 cam.addComponent('camera', {
     clearColor: new pc.Color(0.05, 0.07, 0.10, 1),
-    fov: 60,
+    fov: AJ.fov,
     nearClip: 0.05,
     farClip: 1000
 });
@@ -399,12 +412,12 @@ canvas.addEventListener('pointermove', (e) => {
     p.x = e.clientX;
     p.y = e.clientY;
     if (punteros.size === 1) {
-        orbita.yaw -= dx * 0.3;
-        orbita.pitch = Math.max(-85, Math.min(85, orbita.pitch + dy * 0.3));
+        orbita.yaw -= dx * AJ.sensibilidad * (AJ.invH ? -1 : 1);
+        orbita.pitch = Math.max(-85, Math.min(85, orbita.pitch + dy * AJ.sensibilidad * (AJ.invV ? -1 : 1)));
     } else if (punteros.size === 2) {
         const d = dist2();
         if (d > 0 && distPellizco > 0) {
-            if (DENTRO) avanzarDentro((d - distPellizco) * 0.02);
+            if (DENTRO) avanzarDentro((d - distPellizco) * 0.02 * AJ.rueda);
             else orbita.dist = Math.max(0.3, orbita.dist * distPellizco / d);
         }
         distPellizco = d;
@@ -415,8 +428,9 @@ canvas.addEventListener('pointerup', soltar);
 canvas.addEventListener('pointercancel', soltar);
 canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
-    if (DENTRO) avanzarDentro(e.deltaY > 0 ? -0.3 : 0.3);
-    else orbita.dist = Math.max(0.3, orbita.dist * (e.deltaY > 0 ? 1.1 : 0.9));
+    const f = 1 + 0.1 * AJ.rueda;
+    if (DENTRO) avanzarDentro((e.deltaY > 0 ? -0.3 : 0.3) * AJ.rueda);
+    else orbita.dist = Math.max(0.3, e.deltaY > 0 ? orbita.dist * f : orbita.dist / f);
 }, { passive: false });
 
 function actualizarOrbita() {
@@ -616,29 +630,42 @@ app.xr.on('end', () => {
 
 /* ---------- Teclado: W A S D (mover), E / Q (subir / bajar) ---------- */
 const teclas = new Set();
-const VEL_TECLADO = 2;   // metros por segundo (en unidades del modelo)
+const TECLA_DE_CODIGO = { KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd', KeyQ: 'q', KeyE: 'e' };   // por posición física, no por letra
 window.addEventListener('keydown', (e) => {
-    const k = e.key.toLowerCase();
-    if ('wasdqe'.includes(k) && k.length === 1) { teclas.add(k); e.preventDefault(); }
+    if (e.ctrlKey || e.altKey || e.metaKey) { teclas.clear(); return; }   // atajos del navegador: no mover
+    const k = TECLA_DE_CODIGO[e.code];
+    if (k) { teclas.add(k); e.preventDefault(); }
 });
-window.addEventListener('keyup', (e) => teclas.delete(e.key.toLowerCase()));
-window.addEventListener('blur', () => teclas.clear());
+window.addEventListener('keyup', (e) => { const k = TECLA_DE_CODIGO[e.code]; if (k) teclas.delete(k); });
+// Si la ventana pierde el foco (o la pestaña se oculta) el navegador no avisa del keyup: se sueltan todas para que no se quede moviendo solo
+const soltarTeclas = () => { teclas.clear(); vel.f = vel.l = vel.v = 0; };
+window.addEventListener('blur', soltarTeclas);
+window.addEventListener('focus', soltarTeclas);
+document.addEventListener('visibilitychange', soltarTeclas);
+window.addEventListener('contextmenu', soltarTeclas);
 
+const vel = { f: 0, l: 0, v: 0 };   // velocidad suavizada en cada dirección (-1 a 1)
 function moverTeclado(dt) {
+    dt = Math.min(dt, 0.1);   // un cuadro muy largo no debe catapultar la cámara
     const adelante = (teclas.has('w') ? 1 : 0) - (teclas.has('s') ? 1 : 0);
     const lado = (teclas.has('d') ? 1 : 0) - (teclas.has('a') ? 1 : 0);
     const vertical = (teclas.has('e') ? 1 : 0) - (teclas.has('q') ? 1 : 0);
-    if (!adelante && !lado && !vertical) return;
+    const tau = AJ.suavidad * 0.35;   // segundos que tarda en alcanzar la velocidad
+    const k = tau > 0 ? 1 - Math.exp(-dt / tau) : 1;
+    vel.f += (adelante - vel.f) * k;
+    vel.l += (lado - vel.l) * k;
+    vel.v += (vertical - vel.v) * k;
+    if (!adelante && Math.abs(vel.f) < 0.01) vel.f = 0;
+    if (!lado && Math.abs(vel.l) < 0.01) vel.l = 0;
+    if (!vertical && Math.abs(vel.v) < 0.01) vel.v = 0;
+    if (!vel.f && !vel.l && !vel.v) return;
     const y = orbita.yaw * pc.math.DEG_TO_RAD;
     // dirección horizontal hacia donde mira la cámara (los dos modos usan convenciones de giro distintas)
     const fx = DENTRO ? Math.sin(y) : -Math.sin(y);
     const fz = -Math.cos(y);
     const rx = -fz, rz = fx;
-    const paso = VEL_TECLADO * ESCALA * dt;
-    const dx = (fx * adelante + rx * lado) * paso;
-    const dz = (fz * adelante + rz * lado) * paso;
-    const dy = vertical * paso;
-    moverConColision(DENTRO ? posDentro : orbita.destino, dx, dy, dz);
+    const paso = AJ.velocidad * ESCALA * dt;
+    moverConColision(DENTRO ? posDentro : orbita.destino, (fx * vel.f + rx * vel.l) * paso, vel.v * paso, (fz * vel.f + rz * vel.l) * paso);
 }
 
 /* ---------- Medición y captura ---------- */
@@ -904,6 +931,63 @@ app.on('postrender', () => {
         setTimeout(() => URL.revokeObjectURL(a.href), 4000);
         estado('Captura guardada: ' + nombre);
     }, 'image/png');
+});
+
+/* ---------- Panel de ajustes ---------- */
+const CONTROLES = [
+    { k: 'velocidad', t: 'Velocidad al caminar', min: 0.3, max: 12, paso: 0.1, f: (v) => v.toFixed(1) + ' m/s' },
+    { k: 'suavidad', t: 'Suavidad al arrancar y frenar', min: 0, max: 1, paso: 0.05, f: (v) => (v === 0 ? 'sin suavizado' : Math.round(v * 100) + ' %') },
+    { k: 'sensibilidad', t: 'Sensibilidad de giro', min: 0.05, max: 1, paso: 0.05, f: (v) => v.toFixed(2) + ' °/px' },
+    { k: 'rueda', t: 'Rueda y pellizco (avance o zoom)', min: 0.2, max: 4, paso: 0.1, f: (v) => '×' + v.toFixed(1) },
+    { k: 'fov', t: 'Campo de visión (FOV)', min: 30, max: 110, paso: 1, f: (v) => Math.round(v) + '°' }
+];
+function guardarAjustes() { try { localStorage.setItem('visorXR_ajustes', JSON.stringify(AJ)); } catch (e) { /* sin almacenamiento */ } }
+function aplicarAjustes() { cam.camera.fov = AJ.fov; }
+function construirAjustes() {
+    const caja = $('ajustes');
+    caja.innerHTML = '';
+    const t = document.createElement('div'); t.className = 'titulo'; t.textContent = 'Ajustes de navegación'; caja.appendChild(t);
+    const fila = (titulo, valorTxt, input) => {
+        const d = document.createElement('div'); d.className = 'fila';
+        const cab = document.createElement('div'); cab.className = 'cab';
+        const a = document.createElement('span'); a.textContent = titulo;
+        const b = document.createElement('span'); b.textContent = valorTxt;
+        cab.append(a, b); d.append(cab, input); caja.appendChild(d);
+        return b;
+    };
+    const rango = (min, max, paso, valor) => { const i = document.createElement('input'); i.type = 'range'; i.min = min; i.max = max; i.step = paso; i.value = valor; return i; };
+    for (const c of CONTROLES) {
+        const i = rango(c.min, c.max, c.paso, AJ[c.k]);
+        const val = fila(c.t, c.f(AJ[c.k]), i);
+        i.addEventListener('input', () => { AJ[c.k] = parseFloat(i.value); val.textContent = c.f(AJ[c.k]); aplicarAjustes(); guardarAjustes(); });
+    }
+    // Altura de los ojos: solo para la vista interior, no se recuerda (la fija la dirección o 1.6 m)
+    if (DENTRO) {
+        const i = rango(0.5, 2.5, 0.05, OJOS);
+        const val = fila('Altura de los ojos', OJOS.toFixed(2) + ' m', i);
+        i.addEventListener('input', () => {
+            const nuevo = parseFloat(i.value);
+            posDentro.y += (nuevo - OJOS) * ESCALA;
+            OJOS = nuevo;
+            val.textContent = OJOS.toFixed(2) + ' m';
+        });
+    }
+    for (const [clave, texto] of [['invV', 'Invertir giro vertical'], ['invH', 'Invertir giro horizontal']]) {
+        const l = document.createElement('label'); l.className = 'casilla';
+        const c = document.createElement('input'); c.type = 'checkbox'; c.checked = AJ[clave];
+        c.addEventListener('change', () => { AJ[clave] = c.checked; guardarAjustes(); });
+        l.append(c, document.createTextNode(texto)); caja.appendChild(l);
+    }
+    const r = document.createElement('button'); r.className = 'sec'; r.textContent = 'Restablecer';
+    r.addEventListener('click', () => { Object.assign(AJ, AJ_BASE); guardarAjustes(); aplicarAjustes(); construirAjustes(); });
+    caja.appendChild(r);
+}
+$('btnAjustes').addEventListener('click', () => {
+    const caja = $('ajustes');
+    const abrir = caja.style.display !== 'block';
+    caja.style.display = abrir ? 'block' : 'none';
+    $('btnAjustes').classList.toggle('on', abrir);
+    if (abrir) construirAjustes();
 });
 
 /* ---------- Bucle ---------- */

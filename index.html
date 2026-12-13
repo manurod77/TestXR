@@ -38,6 +38,13 @@
   button:disabled { opacity: .45; cursor: default; }
   #capa { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   button.on { background: #d29922; color: #0d1117; }
+  #lista { display: none; position: absolute; left: 12px; bottom: 70px; max-height: 40vh; overflow: auto; background: rgba(13,17,23,.88); border-radius: 12px; padding: 8px 12px; font-size: 14px; }
+  #lista .titulo { color: #fff; font-weight: 600; padding-bottom: 4px; }
+  #lista .fila { display: flex; align-items: center; gap: 8px; padding: 3px 0; color: #f2cc60; }
+  #lista .fila.oculta { opacity: .45; }
+  #lista .fila label { flex: 1; cursor: pointer; white-space: nowrap; }
+  #lista .fila input { width: 18px; height: 18px; margin: 0; }
+  #lista .fila button { padding: 1px 9px; font-size: 15px; border-radius: 8px; }
   #controlesAR { display: none; position: absolute; right: 12px; top: 70px; flex-direction: column; gap: 8px; }
   #controlesAR button { min-width: 120px; }
 </style>
@@ -59,7 +66,7 @@
     <div id="grupoMedir" style="display:none; gap:8px; flex-wrap:wrap">
       <button id="btnEjeX" class="sec">Eje X</button>
       <button id="btnEjeY" class="sec">Eje Y</button>
-      <button id="btnEjeZ" class="sec">Eje Z</button>
+      <button id="btnEjeZ" class="sec">Eje Z (vertical)</button>
       <button id="btnRecto" class="sec">Recto (Shift)</button>
     </div>
     <button id="btnCaptura" class="sec">Captura</button>
@@ -71,6 +78,7 @@
     <button id="arGirar" class="sec">Girar 15°</button>
     <button id="arSalir" class="sec">Salir de AR</button>
   </div>
+  <div id="lista"></div>
   <div id="estado">Cargando el motor…</div>
 </div>
 
@@ -640,10 +648,13 @@ let midiendo = false;
 const medidas = [];      // cada una: { a: [x,y,z], b: [x,y,z] } en metros del modelo
 let pendiente = null;    // primer punto de una medida a medias
 let previo = null;       // segundo punto provisional (sigue al cursor)
+let resaltada = -1;      // medida señalada en la lista
 let ejeFijo = -1;        // -1 libre; 0, 1, 2 = medir solo a lo largo de X, Y (vertical) o Z
 let rectoFijo = false;   // botón "Recto": igual que mantener Shift
 let shiftOn = false;
-const EJES = [[1, 0, 0, 'X', '#f85149'], [0, 1, 0, 'Y', '#3fb950'], [0, 0, 1, 'Z', '#58a6ff']];
+// Rotulado como en CAD (Rhino, Revit): Z es la vertical. El eje vertical del modelo (y) se llama Z; el del fondo (z) se llama Y.
+const EJES = [[1, 0, 0, 'X', '#f85149'], [0, 1, 0, 'Z', '#58a6ff'], [0, 0, 1, 'Y', '#3fb950']];
+const EJE_DE_TECLA = { x: 0, y: 2, z: 1 };   // tecla -> eje del modelo
 
 // Aplica la restricción al segundo punto: sobre un eje fijado, o con Shift/Recto al eje más cercano a la dirección del cursor
 function restringir(a, p) {
@@ -683,10 +694,38 @@ function actualizarBotonesMedicion() {
     $('btnMedir').textContent = midiendo ? 'Dejar de medir' : 'Medir';
     $('btnMedir').classList.toggle('on', midiendo);
     $('grupoMedir').style.display = midiendo ? 'flex' : 'none';
-    ['btnEjeX', 'btnEjeY', 'btnEjeZ'].forEach((id, i) => $(id).classList.toggle('on', ejeFijo === i));
+    [['btnEjeX', 0], ['btnEjeY', 2], ['btnEjeZ', 1]].forEach(([id, e]) => $(id).classList.toggle('on', ejeFijo === e));
     $('btnRecto').classList.toggle('on', rectoFijo);
     $('btnDeshacer').disabled = !(medidas.length || pendiente);
     $('btnBorrar').disabled = !(medidas.length || pendiente);
+    refrescarLista();
+}
+const largo = (m) => Math.hypot(m.a[0] - m.b[0], m.a[1] - m.b[1], m.a[2] - m.b[2]);
+// Lista de medidas: marcar = se muestra y sale en la captura; × = borrarla
+function refrescarLista() {
+    const caja = $('lista');
+    caja.innerHTML = '';
+    caja.style.display = medidas.length ? 'block' : 'none';
+    if (!medidas.length) return;
+    const t = document.createElement('div');
+    t.className = 'titulo'; t.textContent = 'Medidas: marca las que se muestran';
+    caja.appendChild(t);
+    medidas.forEach((m, i) => {
+        const fila = document.createElement('div');
+        fila.className = 'fila' + (m.vis ? '' : ' oculta');
+        const cb = document.createElement('input');
+        cb.type = 'checkbox'; cb.checked = m.vis; cb.id = 'med' + i;
+        cb.addEventListener('change', () => { m.vis = cb.checked; refrescarLista(); });
+        const et = document.createElement('label');
+        et.htmlFor = cb.id; et.textContent = (i + 1) + ' · ' + fmt(largo(m));
+        const x = document.createElement('button');
+        x.className = 'sec'; x.textContent = '×'; x.title = 'Borrar esta medida';
+        x.addEventListener('click', () => { medidas.splice(i, 1); resaltada = -1; actualizarBotonesMedicion(); });
+        fila.addEventListener('mouseenter', () => { resaltada = i; });
+        fila.addEventListener('mouseleave', () => { resaltada = -1; });
+        fila.append(cb, et, x);
+        caja.appendChild(fila);
+    });
 }
 function tomarPunto(px, py) {
     let p = puntoBajoPantalla(px, py);
@@ -697,7 +736,7 @@ function tomarPunto(px, py) {
         estado('Primer punto puesto. Toca el segundo punto.');
     } else {
         const dist = Math.hypot(p[0] - pendiente[0], p[1] - pendiente[1], p[2] - pendiente[2]);
-        medidas.push({ a: pendiente, b: p });
+        medidas.push({ a: pendiente, b: p, vis: true });
         pendiente = null;
         previo = null;
         estado('Medida ' + medidas.length + ': ' + fmt(dist) + '. Toca otro punto para seguir midiendo.');
@@ -718,12 +757,12 @@ function fijarEje(i) {
     actualizarBotonesMedicion();
 }
 $('btnEjeX').addEventListener('click', () => fijarEje(0));
-$('btnEjeY').addEventListener('click', () => fijarEje(1));
-$('btnEjeZ').addEventListener('click', () => fijarEje(2));
+$('btnEjeY').addEventListener('click', () => fijarEje(2));
+$('btnEjeZ').addEventListener('click', () => fijarEje(1));
 $('btnRecto').addEventListener('click', () => { rectoFijo = !rectoFijo; estado(rectoFijo ? 'Recto activado: la medida se alinea al eje más cercano.' : 'Recto desactivado.'); actualizarBotonesMedicion(); });
 window.addEventListener('keydown', (e) => {
     if (e.key === 'Shift') shiftOn = true;
-    else if (midiendo && ['x', 'y', 'z'].includes(e.key.toLowerCase())) fijarEje('xyz'.indexOf(e.key.toLowerCase()));
+    else if (midiendo && e.key.toLowerCase() in EJE_DE_TECLA) fijarEje(EJE_DE_TECLA[e.key.toLowerCase()]);
     else if (e.key === 'Escape' && pendiente) { pendiente = null; previo = null; actualizarBotonesMedicion(); }
 });
 window.addEventListener('keyup', (e) => { if (e.key === 'Shift') shiftOn = false; });
@@ -744,6 +783,7 @@ canvas.addEventListener('pointerup', (e) => {
 });
 
 // Dibuja puntos, líneas, etiquetas y la lista de medidas encima del 3D
+let paraCaptura = false;
 function dibujarMedidas() {
     if (capa.width !== canvas.width || capa.height !== canvas.height) { capa.width = canvas.width; capa.height = canvas.height; }
     const k = canvas.width / Math.max(1, canvas.clientWidth);
@@ -792,18 +832,20 @@ function dibujarMedidas() {
         ctx.fillStyle = color; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#0d1117'; ctx.stroke();
     };
     medidas.forEach((m, i) => {
+        if (!m.vis) return;
         const qa = proyectar(m.a), qb = proyectar(m.b);
+        const color = i === resaltada ? '#ffffff' : '#f2cc60';
         const dist = Math.hypot(m.a[0] - m.b[0], m.a[1] - m.b[1], m.a[2] - m.b[2]);
         if (qa && qb) {
             ctx.lineCap = 'round';
             ctx.beginPath(); ctx.moveTo(qa.x, qa.y); ctx.lineTo(qb.x, qb.y);
             ctx.lineWidth = 5; ctx.strokeStyle = '#0d1117'; ctx.stroke();
-            ctx.lineWidth = 2.5; ctx.strokeStyle = '#f2cc60'; ctx.stroke();
-            punto(qa, '#f2cc60'); punto(qb, '#f2cc60');
+            ctx.lineWidth = i === resaltada ? 4 : 2.5; ctx.strokeStyle = color; ctx.stroke();
+            punto(qa, color); punto(qb, color);
             const txt = (i + 1) + ' · ' + fmt(dist);
             const w = ctx.measureText(txt).width + 14, mx = (qa.x + qb.x) / 2, my = (qa.y + qb.y) / 2;
             ctx.fillStyle = 'rgba(13,17,23,.88)'; ctx.fillRect(mx - w / 2, my - 12, w, 24);
-            ctx.fillStyle = '#f2cc60'; ctx.textAlign = 'center'; ctx.fillText(txt, mx, my);
+            ctx.fillStyle = color; ctx.textAlign = 'center'; ctx.fillText(txt, mx, my);
         }
     });
     if (pendiente) {
@@ -823,16 +865,16 @@ function dibujarMedidas() {
         }
         if (q) punto(q, '#58a6ff');
     }
-    // Lista de medidas (también queda en la captura)
-    if (medidas.length) {
+    // Lista de medidas: en pantalla la muestra el panel; aquí solo se dibuja para la captura (únicas las marcadas)
+    const visibles = medidas.map((m, i) => ({ m, i })).filter((e) => e.m.vis);
+    if (paraCaptura && visibles.length) {
         ctx.textAlign = 'left';
-        const alto = 24 + medidas.length * 22;
+        const alto = 24 + visibles.length * 22;
         ctx.fillStyle = 'rgba(13,17,23,.82)'; ctx.fillRect(12, canvas.clientHeight - 70 - alto, 190, alto);
         ctx.fillStyle = '#fff'; ctx.fillText('Medidas', 22, canvas.clientHeight - 70 - alto + 16);
         ctx.fillStyle = '#f2cc60';
-        medidas.forEach((m, i) => {
-            const dist = Math.hypot(m.a[0] - m.b[0], m.a[1] - m.b[1], m.a[2] - m.b[2]);
-            ctx.fillText((i + 1) + ' · ' + fmt(dist), 22, canvas.clientHeight - 70 - alto + 16 + (i + 1) * 22);
+        visibles.forEach(({ m, i }, n) => {
+            ctx.fillText((i + 1) + ' · ' + fmt(largo(m)), 22, canvas.clientHeight - 70 - alto + 16 + (n + 1) * 22);
         });
     }
 }
@@ -850,7 +892,9 @@ app.on('postrender', () => {
     o.width = canvas.width; o.height = canvas.height;
     const c = o.getContext('2d');
     c.drawImage(canvas, 0, 0);
+    paraCaptura = true; dibujarMedidas(); paraCaptura = false;   // la lista de medidas solo sale en la imagen
     c.drawImage(capa, 0, 0, o.width, o.height);
+    dibujarMedidas();
     o.toBlob((blob) => {
         if (!blob) { estado('No se pudo generar la captura.'); return; }
         const f = new Date(), dd = (n) => String(n).padStart(2, '0');

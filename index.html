@@ -25,6 +25,7 @@
        inicio=0,0          posición de entrada en VR en metros (x,z) respecto al centro del splat
        dentro=1            vista de escritorio desde adentro del espacio (para escaneos de interiores); por defecto gira alrededor
        ojos=1.6            altura de los ojos en metros para la vista "dentro"
+       ver=splat           con splat= y modelo= a la vez aparece el botón "Ver: Splat / Malla"; ver=malla arranca con la malla
 -->
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1117; font-family: system-ui, Segoe UI, Roboto, sans-serif; }
@@ -66,6 +67,7 @@
     <button id="btnVR" disabled>Entrar en VR</button>
     <button id="btnAR" disabled>Ver en AR</button>
     <button id="btnSalir" class="sec" style="display:none">Salir</button>
+    <button id="btnModo" class="sec" style="display:none">Ver: Splat</button>
     <button id="btnMedir" class="sec">Medir</button>
     <button id="btnDeshacer" class="sec" disabled>Deshacer</button>
     <button id="btnBorrar" class="sec" disabled>Borrar medidas</button>
@@ -166,7 +168,7 @@ const posDentro = new pc.Vec3(0, OJOS * ESCALA, 0);   // posición del observado
 const COLISION = params.get('colision') !== '0';   // ?colision=0 la desactiva
 let VOXEL = 0.05;         // tamaño del cubo: 5 cm para mallas, 15 cm para splats (se ajusta al cargar)
 let RADIO_CUERPO = 0.15;
-const solido = new Map();            // voxel -> cantidad de puntos que caen dentro
+let solido = new Map();            // voxel -> cantidad de puntos que caen dentro
 let umbralSolido = 1;
 let hayColision = false;   // la rejilla se usa para bloquear el paso
 let hayRejilla = false;    // la rejilla existe (también sirve para medir)
@@ -240,6 +242,47 @@ function cerrarColision() {
     topes.min = mn; topes.max = mx;
     hayRejilla = true;
     hayColision = COLISION;
+}
+// Con splat= y modelo= a la vez, cada fuente guarda su propia rejilla; la que se ve es la que bloquea, mide y sostiene la pelota
+const fuentes = {};                       // 'splat' | 'malla' -> rejilla y punto de entrada
+const listo = { splat: false, malla: false };
+let modo = (params.get('ver') === 'malla' && MODELO_URL) ? 'malla' : (HAY_SPLAT ? 'splat' : 'malla');   // la que se prefiere ver
+let modoAplicado = null;
+function nuevaRejilla() { solido = new Map(); hayRejilla = false; hayColision = false; }
+function registrarFuente(nombre) {
+    fuentes[nombre] = { solido, VOXEL, RADIO_CUERPO, umbral: umbralSolido, min: topes.min.slice(), max: topes.max.slice(), ini: { ...ini }, rejilla: hayRejilla };
+    listo[nombre] = true;
+}
+function activarFuente(nombre) {
+    const f = fuentes[nombre];
+    if (!f) return;
+    solido = f.solido; VOXEL = f.VOXEL; RADIO_CUERPO = f.RADIO_CUERPO; umbralSolido = f.umbral;
+    topes.min = f.min.slice(); topes.max = f.max.slice();
+    Object.assign(ini, f.ini);
+    hayRejilla = f.rejilla; hayColision = f.rejilla && COLISION;
+}
+const modoEfectivo = () => (listo[modo] ? modo : (listo.splat ? 'splat' : (listo.malla ? 'malla' : null)));
+function aplicarModo() {
+    const m = modoEfectivo();
+    if (!m) return;
+    splatEntidad.enabled = m === 'splat';
+    modeloEntidad.enabled = m === 'malla';
+    activarFuente(m);   // siempre: una carga que termina después deja sus globales puestos y hay que devolver la rejilla de lo que se ve
+    if (modoAplicado !== m) {
+        if (modoAplicado && cargado) {
+            if (pelota.activa) quitarPelota();   // la pelota estaba apoyada en la otra rejilla
+            // conserva la posición; si queda dentro de algo sólido de la otra fuente, vuelve al punto de entrada
+            if (DENTRO && hayColision && chocaCuerpo(posDentro.x / ESCALA, posDentro.y / ESCALA, posDentro.z / ESCALA)) {
+                posDentro.set(ini.x * ESCALA, (ini.piso + OJOS) * ESCALA, ini.z * ESCALA);
+            }
+            estado(m === 'splat' ? 'Mostrando el splat: colisión y medición con cubos de 15 cm (menos precisas que la malla).' : 'Mostrando la malla: colisión y medición con cubos de 5 cm.');
+        }
+        modoAplicado = m;
+    }
+    const ambos = listo.splat && listo.malla;
+    $('btnModo').style.display = ambos ? 'inline-block' : 'none';
+    $('btnModo').textContent = 'Ver: ' + (m === 'splat' ? 'Splat' : 'Malla');
+    $('btnModo').title = 'Alternar entre el splat y la malla';
 }
 // Busca un punto libre cerca del centro (en espiral) y le pone los ojos a altura de persona sobre el suelo.
 // El suelo de cada columna es el sólido más bajo de su entorno (así un hueco en el piso del escaneo no lo confunde con el techo);
@@ -354,10 +397,13 @@ if (HAY_SPLAT) {
         const cz = c.z;
         // Centrado en x y z; el punto más bajo queda en y = 0 (más el ajuste "suelo")
         splatEntidad.setLocalPosition(-cx, h.y - cy - SUELO, -cz);
+        nuevaRejilla();
         if (asset.resource.centers) agregarSplat(asset.resource.centers, splatEntidad.getLocalTransform());
         cerrarColision();
         elegirInicio();
-        ajustarVista(h.y, Math.max(h.x, h.y, h.z));
+        registrarFuente('splat');
+        aplicarModo();
+        if (!cargado) ajustarVista(h.y, Math.max(h.x, h.y, h.z));
     });
     app.assets.add(asset);
     app.assets.load(asset);
@@ -385,10 +431,13 @@ if (MODELO_URL) {
         const c = caja.center.clone().mulScalar(1 / ESCALA);          // la caja viene en coordenadas del mundo con escala
         const h = caja.halfExtents.clone().mulScalar(1 / ESCALA);
         modeloEntidad.setLocalPosition(-c.x, h.y - c.y - SUELO, -c.z);
+        nuevaRejilla();
         agregarMalla(entidad);
         cerrarColision();
         elegirInicio();
-        ajustarVista(h.y, Math.max(h.x, h.y, h.z));
+        registrarFuente('malla');
+        aplicarModo();
+        if (!cargado) ajustarVista(h.y, Math.max(h.x, h.y, h.z));
     });
     app.assets.add(assetModelo);
     app.assets.load(assetModelo);
@@ -981,6 +1030,7 @@ function quitarPelota() {
     $('btnQuitarPelota').style.display = 'none';
 }
 $('btnPelota').addEventListener('click', lanzarPelota);
+$('btnModo').addEventListener('click', () => { modo = modoEfectivo() === 'splat' ? 'malla' : 'splat'; aplicarModo(); });
 $('btnQuitarPelota').addEventListener('click', quitarPelota);
 window.addEventListener('keydown', (e) => { if (e.code === 'KeyF' && !e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey) lanzarPelota(); });
 

@@ -128,8 +128,8 @@ const posDentro = new pc.Vec3(0, OJOS * ESCALA, 0);   // posición del observado
 
 /* ---------- Colisión: cuadrícula de voxeles ocupados (en metros del modelo) ---------- */
 const COLISION = params.get('colision') !== '0';   // ?colision=0 la desactiva
-const VOXEL = 0.2;
-const RADIO_CUERPO = 0.25;
+let VOXEL = 0.05;         // tamaño del cubo: 5 cm para mallas, 15 cm para splats (se ajusta al cargar)
+let RADIO_CUERPO = 0.15;
 const solido = new Map();            // voxel -> cantidad de puntos que caen dentro
 let umbralSolido = 1;
 let hayColision = false;
@@ -147,6 +147,7 @@ function ocupado(x, y, z) {
 }
 // Splat: los centros de las gaussianas, pasados al sistema del modelo con la transformación de la entidad
 function agregarSplat(centros, m) {
+    VOXEL = 0.15; RADIO_CUERPO = 0.25;   // los centros de un splat son poco densos: cubos más grandes
     const d = m.data;
     for (let i = 0; i + 2 < centros.length; i += 3) {
         const x = centros[i], y = centros[i + 1], z = centros[i + 2];
@@ -154,8 +155,9 @@ function agregarSplat(centros, m) {
     }
     umbralSolido = 3;   // ignora gaussianas sueltas (flotantes)
 }
-// Malla: cada triángulo se rellena con puntos separados ~15 cm para que no queden huecos
+// Malla: cada triángulo se rellena con puntos separados como máximo un cubo para que no queden huecos
 function agregarMalla(entidad) {
+    VOXEL = 0.05; RADIO_CUERPO = 0.15;
     const pos = [], idx = [];
     const a = new pc.Vec3(), b = new pc.Vec3(), c = new pc.Vec3(), p = new pc.Vec3();
     for (const render of entidad.findComponents('render')) {
@@ -172,7 +174,7 @@ function agregarMalla(entidad) {
                 mundoAModelo(ni > 0 ? idx[t + 1] : t + 1, b);
                 mundoAModelo(ni > 0 ? idx[t + 2] : t + 2, c);
                 const borde = Math.max(a.distance(b), b.distance(c), c.distance(a));
-                const n = Math.min(32, Math.max(1, Math.ceil(borde / 0.15)));
+                const n = Math.min(64, Math.max(1, Math.ceil(borde / VOXEL)));
                 for (let i = 0; i <= n; i++) {
                     for (let j = 0; j <= n - i; j++) {
                         const u = i / n, v = j / n;
@@ -201,32 +203,41 @@ function cerrarColision() {
     topes.min = mn; topes.max = mx;
     hayColision = true;
 }
-// Busca un punto libre cerca del centro (en espiral) y le pone los ojos a altura de persona sobre el primer sólido de esa columna
+// Busca un punto libre cerca del centro (en espiral) y le pone los ojos a altura de persona sobre el suelo.
+// El suelo de cada columna es el sólido más bajo de su entorno (así un hueco en el piso del escaneo no lo confunde con el techo);
+// entre los puntos libres se elige el más cercano al centro de los que están a la altura de suelo más baja.
 function elegirInicio() {
     if (INICIO_DADO || !hayColision) return;
     const cx = (topes.min[0] + topes.max[0]) / 2, cz = (topes.min[2] + topes.max[2]) / 2;
-    const probar = (x, z) => {
-        for (let y = topes.min[1]; y <= topes.max[1]; y += VOXEL) {
-            if (!ocupado(x, y, z)) continue;
-            const piso = y + VOXEL;                       // tope del primer sólido de la columna
-            if (!chocaCuerpo(x, piso + OJOS, z)) { ini.x = x; ini.z = z; ini.piso = piso; return true; }
-            return false;
+    const sueloEn = (x, z) => {
+        let mejor = Infinity;
+        for (const [dx, dz] of [[0, 0], [VOXEL, 0], [-VOXEL, 0], [0, VOXEL], [0, -VOXEL]]) {
+            for (let y = topes.min[1]; y <= topes.max[1] && y < mejor; y += VOXEL) {
+                if (ocupado(x + dx, y, z + dz)) { mejor = y + VOXEL; break; }
+            }
         }
-        return false;
+        return mejor;
     };
+    const candidatos = [];
     for (let r = 0; r <= 8; r += 0.5) {
         const pasos = r === 0 ? 1 : Math.ceil(r * 8);
         for (let i = 0; i < pasos; i++) {
             const a = (i / pasos) * Math.PI * 2;
-            if (probar(cx + Math.cos(a) * r, cz + Math.sin(a) * r)) return;
+            const x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
+            const piso = sueloEn(x, z);
+            if (isFinite(piso) && !chocaCuerpo(x, piso + OJOS, z)) candidatos.push({ x, z, piso });
         }
     }
+    if (!candidatos.length) return;
+    const masBajo = Math.min(...candidatos.map((c) => c.piso));
+    const elegido = candidatos.find((c) => c.piso <= masBajo + 0.5);   // candidatos va de cerca a lejos del centro
+    ini.x = elegido.x; ini.z = elegido.z; ini.piso = elegido.piso;
 }
 // ¿El cuerpo en (x, y, z) (metros del modelo) choca con algo sólido?
 function chocaCuerpo(x, y, z) {
     const r = RADIO_CUERPO;
     const alturas = [];
-    if (DENTRO) { for (let h = 0.5 - OJOS; h <= 0.1; h += 0.3) alturas.push(h); }   // desde sobre el piso hasta la cabeza
+    if (DENTRO) { for (let h = 0.5 - OJOS; h <= 0.001; h += 0.25) alturas.push(h); }   // desde 50 cm sobre el piso hasta la altura de los ojos
     else { alturas.push(-0.2, 0, 0.2); }
     for (const h of alturas) {
         if (ocupado(x, y + h, z) || ocupado(x + r, y + h, z) || ocupado(x - r, y + h, z) || ocupado(x, y + h, z + r) || ocupado(x, y + h, z - r)) return true;

@@ -26,6 +26,7 @@
        dentro=1            vista de escritorio desde adentro del espacio (para escaneos de interiores); por defecto gira alrededor
        ojos=1.6            altura de los ojos en metros para la vista "dentro"
        notas=anotaciones.json  archivo con notas, etiquetas, imágenes y objetos 3D anclados al espacio (botón "Elementos"); editar=0 lo deja de solo lectura
+       recorrido=1         arranca el recorrido guiado (vistas guardadas en anotaciones.json) al abrir la página
        ver=splat           con splat= y modelo= a la vez aparece el botón "Ver: Splat / Malla"; ver=malla arranca con la malla
 -->
 <style>
@@ -88,6 +89,25 @@
   #ficha.edit img.foto { max-height: 20vh; }
   @media (prefers-reduced-motion: reduce) { #ficha { animation: none; } }
   @media (max-width: 759px) { #ficha { left: 0; right: 0; bottom: 0; width: auto; border-radius: 14px 14px 0 0; max-height: 55vh; } }
+  #recorrido { display: none; position: absolute; right: 12px; bottom: 70px; width: min(320px, calc(100% - 24px)); max-height: 55vh; overflow: auto; background: rgba(13,17,23,.92); border-radius: 12px; padding: 10px 12px; font-size: 14px; z-index: 5; }
+  #recorrido .titulo { font-weight: 600; padding-bottom: 6px; }
+  #recorrido .fila2 { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; align-items: center; }
+  #recorrido button, #gira button { padding: 6px 12px; font-size: 14px; border-radius: 9px; }
+  #recorrido button.pri, #gira button.pri { background: #1f6feb; }
+  #recorrido .fila { display: flex; align-items: center; gap: 6px; padding: 4px 0; border-top: 1px solid rgba(255,255,255,.08); }
+  #recorrido .fila.sel { background: rgba(255,255,255,.08); }
+  #recorrido .fila .ic { width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: #8b949e; color: #0d1117; font-size: 12px; font-weight: 700; flex: none; }
+  #recorrido .fila .tx { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+  #recorrido .vacio { color: #8b949e; padding: 6px 0; }
+  #recorrido label.campo { display: block; margin: 8px 0; color: #8b949e; }
+  #recorrido input[type=text], #recorrido textarea { width: 100%; box-sizing: border-box; font: inherit; color: #fff; background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 7px 9px; margin-top: 3px; }
+  #recorrido button:focus-visible, #gira button:focus-visible, #recorrido input:focus-visible, #recorrido textarea:focus-visible { outline: 2px solid #79c0ff; outline-offset: 2px; }
+  #gira { display: none; position: absolute; left: 50%; transform: translateX(-50%); bottom: 70px; width: min(520px, calc(100% - 24px)); box-sizing: border-box; background: rgba(13,17,23,.95); border: 1px solid rgba(255,255,255,.08); border-radius: 12px; padding: 12px 16px; z-index: 5; box-shadow: 0 10px 32px rgba(0,0,0,.5); flex-direction: column; gap: 6px; }
+  #gira .paso { color: #8b949e; font-size: 13px; }
+  #gira .nombre { font-size: 17px; font-weight: 700; color: #fff; line-height: 1.3; }
+  #gira .cuerpo { color: #c9d1d9; line-height: 1.5; white-space: pre-wrap; }
+  #gira .acc { display: flex; gap: 6px; margin-top: 4px; }
+  #gira .acc .esp { flex: 1; }
 </style>
 <script type="importmap">
 { "imports": { "playcanvas": "https://cdn.jsdelivr.net/npm/playcanvas@2.24.4/build/playcanvas.mjs" } }
@@ -113,6 +133,7 @@
     </div>
     <button id="btnCaptura" class="sec">Captura</button>
     <button id="btnElem" class="sec">Elementos</button>
+    <button id="btnRecorrido" class="sec">Recorrido</button>
     <button id="btnPelota" class="sec">Pelota (F)</button>
     <button id="btnQuitarPelota" class="sec" style="display:none">Quitar pelota</button>
     <button id="btnAjustes" class="sec">Ajustes</button>
@@ -141,6 +162,21 @@
     </div>
   </div>
   <div id="ficha"></div>
+  <div id="recorrido">
+    <div class="titulo">Recorrido guiado</div>
+    <div class="fila2">
+      <button id="btnVistaAdd" class="sec">+ Guardar vista actual</button>
+      <button id="btnPlay" class="pri">Reproducir</button>
+    </div>
+    <div id="vistaLista"></div>
+    <div id="vistaEdit"></div>
+  </div>
+  <div id="gira">
+    <div class="paso" id="giraPaso"></div>
+    <div class="nombre" id="giraNombre"></div>
+    <div class="cuerpo" id="giraTexto"></div>
+    <div class="acc"><button id="giraPrev" class="sec">Anterior</button><button id="giraNext" class="pri">Siguiente</button><span class="esp"></span><button id="giraSalir" class="sec">Salir</button></div>
+  </div>
   <div id="ajustes"></div>
   <div id="estado">Cargando el motor…</div>
 </div>
@@ -1188,13 +1224,14 @@ $('btnAddObj').addEventListener('click', () => {
 });
 window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    if (colocando) { colocando = null; estado('Cancelado.'); }
+    if (tour) terminarTour();
+    else if (colocando) { colocando = null; estado('Cancelado.'); }
     else if (abierto !== null) cerrarFicha();
 });
 
 // Archivo de anotaciones
 function guardarJson() {
-    const datos = { version: 1, fuente: modoAplicado || undefined, elementos: elementos.map((e) => ({ tipo: e.tipo, pos: e.pos.map((v) => +v.toFixed(3)), titulo: e.titulo, texto: e.texto, etiqueta: e.etiqueta, color: e.color, img: e.img, archivo: e.archivo, escala: e.tipo === 'objeto' ? e.escala : undefined, giro: e.tipo === 'objeto' ? e.giro : undefined })) };
+    const datos = { version: 1, fuente: modoAplicado || undefined, recorrido: vistas.length ? vistas.map((v) => ({ titulo: v.titulo, texto: v.texto, dentro: v.dentro, pos: v.pos.map((x) => +x.toFixed(3)), yaw: +v.yaw.toFixed(1), pitch: +v.pitch.toFixed(1), dist: v.dist != null ? +v.dist.toFixed(3) : undefined })) : undefined, elementos: elementos.map((e) => ({ tipo: e.tipo, pos: e.pos.map((v) => +v.toFixed(3)), titulo: e.titulo, texto: e.texto, etiqueta: e.etiqueta, color: e.color, img: e.img, archivo: e.archivo, escala: e.tipo === 'objeto' ? e.escala : undefined, giro: e.tipo === 'objeto' ? e.giro : undefined })) };
     const a = el('a', { href: URL.createObjectURL(new Blob([JSON.stringify(datos, null, 1)], { type: 'application/json' })), download: 'anotaciones.json' });
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
@@ -1205,6 +1242,9 @@ function cargarJson(texto) {
     const d = JSON.parse(texto);
     const lista = Array.isArray(d) ? d : d.elementos;
     if (!Array.isArray(lista)) throw new Error('formato');
+    vistas.length = 0; vistaSel = -1;
+    if (Array.isArray(d.recorrido)) for (const r of d.recorrido) if (Array.isArray(r.pos) && r.pos.length >= 3) vistas.push({ titulo: String(r.titulo || ''), texto: String(r.texto || ''), dentro: !!r.dentro, pos: r.pos.slice(0, 3).map(Number), yaw: Number(r.yaw) || 0, pitch: Number(r.pitch) || 0, dist: r.dist != null ? Number(r.dist) : undefined });
+    refrescarVistas();
     elementos.slice().forEach((e) => { if (e.ent) e.ent.destroy(); });
     elementos.length = 0;
     cerrarFicha();
@@ -1223,7 +1263,7 @@ $('btnCargarJson').addEventListener('click', () => pedirArchivo('.json,applicati
     try { const n = cargarJson(await a.text()); estado(n + ' elementos cargados desde ' + a.name + '.'); }
     catch (e) { estado('Ese archivo no es un archivo de anotaciones válido.'); }
 }));
-fetch(NOTAS_URL).then((r) => (r.ok ? r.text() : null)).then((t) => { if (t) { const n = cargarJson(t); if (n) estado(n + ' elementos cargados de ' + NOTAS_URL + '.'); } }).catch(() => {});
+fetch(NOTAS_URL).then((r) => (r.ok ? r.text() : null)).then((t) => { if (t) { const n = cargarJson(t); if (n) estado(n + ' elementos cargados de ' + NOTAS_URL + '.'); if (params.get('recorrido') === '1' && vistas.length) { const espera = setInterval(() => { if (cargado) { clearInterval(espera); iniciarTour(0); } }, 300); } } }).catch(() => {});
 window.addEventListener('beforeunload', (e) => { if (sucio) { e.preventDefault(); e.returnValue = ''; } });
 
 // Panel: abrir y cerrar, filtros por tipo y por etiqueta
@@ -1239,7 +1279,7 @@ window.addEventListener('beforeunload', (e) => { if (sucio) { e.preventDefault()
     $('btnElem').addEventListener('click', () => {
         const abrir = $('elem').style.display !== 'block';
         $('elem').style.display = abrir ? 'block' : 'none';
-        if (abrir) { $('ajustes').style.display = 'none'; $('btnAjustes').classList.remove('on'); }
+        if (abrir) { $('ajustes').style.display = 'none'; $('btnAjustes').classList.remove('on'); $('recorrido').style.display = 'none'; $('btnRecorrido').classList.remove('on'); }
         $('btnElem').classList.toggle('on', abrir);
         refrescarElem();
     });
@@ -1319,6 +1359,132 @@ function vistaPrevia(it, q) {
     ctx.font = '400 12px system-ui, Segoe UI, Roboto, sans-serif'; ctx.fillStyle = '#8b949e';
     ctx.fillText('Clic para abrir', x + pad, y + alto - 12);
 }
+
+/* ---------- Recorrido guiado: vistas de cámara con título y texto, que se reproducen en orden ---------- */
+const vistas = [];       // { titulo, texto, dentro, pos:[x,y,z] en metros del modelo, yaw, pitch, dist? }
+let vistaSel = -1;       // vista que se está editando
+let tour = null;         // { i } mientras se reproduce
+let anim = null;         // transición de cámara en curso
+const sinMovimiento = window.matchMedia('(prefers-reduced-motion: reduce)');
+function camaraActual() {
+    return DENTRO
+        ? { dentro: true, pos: [posDentro.x / ESCALA, posDentro.y / ESCALA, posDentro.z / ESCALA], yaw: orbita.yaw, pitch: orbita.pitch }
+        : { dentro: false, pos: [orbita.destino.x / ESCALA, orbita.destino.y / ESCALA, orbita.destino.z / ESCALA], yaw: orbita.yaw, pitch: orbita.pitch, dist: orbita.dist / ESCALA };
+}
+function aplicarCamara(c) {
+    if (DENTRO) posDentro.set(c.pos[0], c.pos[1], c.pos[2]);
+    else { orbita.destino.set(c.pos[0], c.pos[1], c.pos[2]); if (c.dist != null) orbita.dist = c.dist; }
+    orbita.yaw = c.yaw; orbita.pitch = c.pitch;
+}
+function irAVista(v) {
+    if (v.dentro !== DENTRO) { estado('Esta vista se guardó con la cámara ' + (v.dentro ? 'desde adentro' : 'exterior') + '. Abre el visor con ?dentro=' + (v.dentro ? '1' : '0') + ' para verla.'); return; }
+    const hasta = { pos: v.pos.map((x) => x * ESCALA), yaw: v.yaw, pitch: v.pitch, dist: v.dist != null ? v.dist * ESCALA : null };
+    if (sinMovimiento.matches) { aplicarCamara(hasta); anim = null; return; }
+    const d = camaraActual();
+    const desde = { pos: d.pos.map((x) => x * ESCALA), yaw: d.yaw, pitch: d.pitch, dist: orbita.dist };
+    hasta.yaw = desde.yaw + ((((hasta.yaw - desde.yaw) % 360) + 540) % 360 - 180);   // gira por el camino corto
+    anim = { t: 0, dur: 1.2, desde, hasta };
+}
+function animarCamara(dt) {
+    if (!anim) return;
+    if (teclas.size) { anim = null; return; }   // si la persona se mueve, manda ella
+    anim.t += dt;
+    let k = Math.min(1, anim.t / anim.dur);
+    k = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+    const l = (a, b) => a + (b - a) * k;
+    aplicarCamara({ pos: anim.desde.pos.map((v, i) => l(v, anim.hasta.pos[i])), yaw: l(anim.desde.yaw, anim.hasta.yaw), pitch: l(anim.desde.pitch, anim.hasta.pitch), dist: anim.hasta.dist != null ? l(anim.desde.dist, anim.hasta.dist) : null });
+    if (anim.t >= anim.dur) anim = null;
+}
+canvas.addEventListener('pointerdown', () => { anim = null; });
+
+function refrescarVistas(conEditor = true) {
+    $('btnRecorrido').textContent = 'Recorrido' + (vistas.length ? ' (' + vistas.length + ')' : '');
+    $('btnPlay').disabled = !vistas.length;
+    const L = $('vistaLista');
+    L.textContent = '';
+    vistas.forEach((v, i) => {
+        const fila = el('div', { className: 'fila' + (i === vistaSel ? ' sel' : '') });
+        const tx = el('span', { className: 'tx', textContent: v.titulo || 'Vista ' + (i + 1), title: 'Ir a esta vista' });
+        tx.addEventListener('click', () => { vistaSel = i; irAVista(v); refrescarVistas(); });
+        fila.append(el('span', { className: 'ic', textContent: String(i + 1) }), tx);
+        if (EDITAR) {
+            const mover = (d) => { const j = i + d; if (j < 0 || j >= vistas.length) return; [vistas[i], vistas[j]] = [vistas[j], vistas[i]]; vistaSel = j; sucio = true; refrescarVistas(); };
+            const sube = el('button', { className: 'sec', textContent: '↑', title: 'Subir', disabled: i === 0 });
+            const baja = el('button', { className: 'sec', textContent: '↓', title: 'Bajar', disabled: i === vistas.length - 1 });
+            sube.addEventListener('click', () => mover(-1)); baja.addEventListener('click', () => mover(1));
+            const x = el('button', { className: 'sec', title: 'Borrar' });
+            dobleToque(x, '×', () => { vistas.splice(i, 1); vistaSel = -1; sucio = true; refrescarVistas(); });
+            fila.append(sube, baja, x);
+        }
+        L.appendChild(fila);
+    });
+    if (!vistas.length) L.append(el('div', { className: 'vacio', textContent: EDITAR ? 'Todavía no hay vistas. Mira hacia lo que quieres mostrar y toca "+ Guardar vista actual".' : 'Este recorrido no tiene vistas.' }));
+    if (!conEditor) return;
+    const E = $('vistaEdit');
+    E.textContent = '';
+    const v = vistas[vistaSel];
+    if (!EDITAR || !v) return;
+    const titulo = el('input', { type: 'text', value: v.titulo, placeholder: 'Título de la vista' });
+    titulo.addEventListener('input', () => { v.titulo = titulo.value; sucio = true; refrescarVistas(false); });
+    const texto = el('textarea', { rows: 3, value: v.texto, placeholder: 'Qué hay que mirar aquí' });
+    texto.addEventListener('input', () => { v.texto = texto.value; sucio = true; });
+    const actualizar = el('button', { className: 'sec', textContent: 'Usar la cámara actual' });
+    actualizar.addEventListener('click', () => { Object.assign(v, camaraActual()); sucio = true; estado('Vista actualizada con la cámara actual.'); });
+    E.append(el('label', { className: 'campo' }, 'Título', titulo), el('label', { className: 'campo' }, 'Texto', texto), el('div', { className: 'fila2' }, actualizar));
+}
+$('btnVistaAdd').addEventListener('click', () => {
+    vistas.push({ titulo: 'Vista ' + (vistas.length + 1), texto: '', ...camaraActual() });
+    vistaSel = vistas.length - 1;
+    sucio = true;
+    refrescarVistas();
+    estado('Vista ' + vistas.length + ' guardada. Ponle título y texto en el panel.');
+});
+
+function mostrarPaso() {
+    const v = vistas[tour.i];
+    $('giraPaso').textContent = 'Vista ' + (tour.i + 1) + ' de ' + vistas.length;
+    $('giraNombre').textContent = v.titulo || 'Vista ' + (tour.i + 1);
+    $('giraTexto').textContent = v.texto || '';
+    $('giraTexto').style.display = v.texto ? 'block' : 'none';
+    $('giraPrev').disabled = tour.i === 0;
+    $('giraNext').textContent = tour.i === vistas.length - 1 ? 'Terminar' : 'Siguiente';
+    irAVista(v);
+}
+function iniciarTour(i = 0) {
+    if (!vistas.length) return;
+    tour = { i };
+    $('recorrido').style.display = 'none'; $('btnRecorrido').classList.remove('on');
+    $('elem').style.display = 'none'; $('btnElem').classList.remove('on');
+    $('gira').style.display = 'flex';
+    mostrarPaso();
+}
+function terminarTour() { tour = null; $('gira').style.display = 'none'; }
+function pasoTour(d) {
+    if (!tour) return;
+    const j = tour.i + d;
+    if (j >= vistas.length) { terminarTour(); return; }
+    if (j < 0) return;
+    tour.i = j;
+    mostrarPaso();
+}
+$('btnPlay').addEventListener('click', () => iniciarTour(Math.max(0, vistaSel)));
+$('giraPrev').addEventListener('click', () => pasoTour(-1));
+$('giraNext').addEventListener('click', () => pasoTour(1));
+$('giraSalir').addEventListener('click', terminarTour);
+window.addEventListener('keydown', (e) => {
+    if (!tour || escribiendo(e)) return;
+    if (e.key === 'ArrowRight') pasoTour(1);
+    else if (e.key === 'ArrowLeft') pasoTour(-1);
+});
+$('btnRecorrido').addEventListener('click', () => {
+    const abrir = $('recorrido').style.display !== 'block';
+    $('recorrido').style.display = abrir ? 'block' : 'none';
+    $('btnRecorrido').classList.toggle('on', abrir);
+    if (abrir) { $('elem').style.display = 'none'; $('btnElem').classList.remove('on'); $('ajustes').style.display = 'none'; $('btnAjustes').classList.remove('on'); }
+    if (!EDITAR) $('btnVistaAdd').style.display = 'none';
+    refrescarVistas();
+});
+refrescarVistas();
 
 // Dibuja puntos, líneas, etiquetas y la lista de medidas encima del 3D
 let paraCaptura = false;
@@ -1629,6 +1795,7 @@ app.on('update', (dt) => {
     if (app.xr.active) {
         if (app.xr.type === pc.XRTYPE_VR) moverVR(dt);
     } else if (cargado) {
+        animarCamara(dt);
         moverTeclado(dt);
         actualizarPelota(dt);
         actualizarOrbita();

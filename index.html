@@ -152,7 +152,7 @@ function ajustarVista(alto, radio) {
         posDentro.set(INICIO_X * ESCALA, OJOS * ESCALA, INICIO_Z * ESCALA);
     }
     cargado = true;
-    estado((DENTRO ? 'Listo. Arrastra para mirar alrededor, rueda o pellizco para avanzar.' : 'Listo. Arrastra para girar, rueda o pellizco para acercar.') + (esIphone ? ' Este iPhone no admite WebXR en el navegador: solo vista en pantalla.' : ''));
+    estado((DENTRO ? 'Listo. Arrastra para mirar, W A S D o rueda para moverte.' : 'Listo. Arrastra para girar, rueda para acercar, W A S D para desplazarte.') + (esIphone ? ' Este iPhone no admite WebXR en el navegador: solo vista en pantalla.' : ''));
     actualizarBotones();
 }
 
@@ -445,11 +445,38 @@ app.xr.on('end', () => {
     actualizarBotones();
 });
 
+/* ---------- Teclado: W A S D ---------- */
+const teclas = new Set();
+const VEL_TECLADO = 2;   // metros por segundo (en unidades del modelo)
+window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if ('wasd'.includes(k) && k.length === 1) { teclas.add(k); e.preventDefault(); }
+});
+window.addEventListener('keyup', (e) => teclas.delete(e.key.toLowerCase()));
+window.addEventListener('blur', () => teclas.clear());
+
+function moverTeclado(dt) {
+    const adelante = (teclas.has('w') ? 1 : 0) - (teclas.has('s') ? 1 : 0);
+    const lado = (teclas.has('d') ? 1 : 0) - (teclas.has('a') ? 1 : 0);
+    if (!adelante && !lado) return;
+    const y = orbita.yaw * pc.math.DEG_TO_RAD;
+    // dirección horizontal hacia donde mira la cámara (los dos modos usan convenciones de giro distintas)
+    const fx = DENTRO ? Math.sin(y) : -Math.sin(y);
+    const fz = -Math.cos(y);
+    const rx = -fz, rz = fx;
+    const paso = VEL_TECLADO * ESCALA * dt;
+    const dx = (fx * adelante + rx * lado) * paso;
+    const dz = (fz * adelante + rz * lado) * paso;
+    if (DENTRO) { posDentro.x += dx; posDentro.z += dz; }
+    else { orbita.destino.x += dx; orbita.destino.z += dz; }
+}
+
 /* ---------- Bucle ---------- */
 app.on('update', (dt) => {
     if (app.xr.active) {
         if (app.xr.type === pc.XRTYPE_VR) moverVR(dt);
     } else if (cargado) {
+        moverTeclado(dt);
         actualizarOrbita();
     }
 });

@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Visor de splat con VR y AR (PlayCanvas)</title>
+<link rel="icon" href="data:,">
+<!--
+  VISOR DE SPLAT CON VR Y AR — Módulo 4, Clase 08
+  Motor: PlayCanvas 2.24.4 (código abierto). WebXR: VR (visor) y AR (celular Android o Quest).
+
+  USO
+  1. Deja este archivo y tu splat o tu malla en la misma carpeta (por ejemplo: mi_espacio.ply, mi_espacio.sog o mi_espacio.glb).
+  2. Súbelas a un alojamiento con https (GitHub Pages, Netlify, Vercel). WebXR no funciona abriendo el
+     archivo desde el disco ni con http en el visor o el celular.
+  3. Abre la dirección con el parámetro del archivo:
+       https://tu-sitio/visor_splat_xr.html?splat=mi_espacio.ply
+  4. Parámetros opcionales de la dirección:
+       splat=archivo       archivo del splat (.ply, .sog, .spz). Por defecto: splat.ply
+       modelo=archivo      archivo de malla (.glb) en lugar del splat; se ve con luz pareja y sin giro
+       escala=1            escala del splat en VR y en la vista de escritorio (1 = tamaño del archivo)
+       escalaAR=0.1        escala inicial en AR (0.1 = maqueta de mesa; 1 = tamaño real)
+       voltear=1           1 gira el splat 180 grados sobre Z (la mayoría de los splats vienen "de cabeza"); 0 lo deja igual (no afecta a las mallas)
+       suelo=0             metros que se sube el piso respecto al punto más bajo del splat (negativo lo baja)
+       inicio=0,0          posición de entrada en VR en metros (x,z) respecto al centro del splat
+       dentro=1            vista de escritorio desde adentro del espacio (para escaneos de interiores); por defecto gira alrededor
+       ojos=1.6            altura de los ojos en metros para la vista "dentro"
+-->
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1117; font-family: system-ui, Segoe UI, Roboto, sans-serif; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+  #ui { position: fixed; inset: 0; pointer-events: none; color: #fff; }
+  #ui > * { pointer-events: auto; }
+  #barra { position: absolute; left: 12px; right: 12px; top: 12px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  #estado { position: absolute; left: 12px; right: 12px; bottom: 12px; padding: 10px 14px; border-radius: 12px; background: rgba(13,17,23,.78); font-size: 14px; line-height: 1.35; }
+  button { font: inherit; font-weight: 600; font-size: 15px; color: #fff; background: #1f6feb; border: 0; border-radius: 12px; padding: 11px 18px; cursor: pointer; }
+  button.sec { background: rgba(48,54,61,.92); }
+  button:disabled { opacity: .45; cursor: default; }
+  #controlesAR { display: none; position: absolute; right: 12px; top: 70px; flex-direction: column; gap: 8px; }
+  #controlesAR button { min-width: 120px; }
+</style>
+<script type="importmap">
+{ "imports": { "playcanvas": "https://cdn.jsdelivr.net/npm/playcanvas@2.24.4/build/playcanvas.mjs" } }
+</script>
+</head>
+<body>
+<canvas id="lienzo"></canvas>
+<div id="ui">
+  <div id="barra">
+    <button id="btnVR" disabled>Entrar en VR</button>
+    <button id="btnAR" disabled>Ver en AR</button>
+    <button id="btnSalir" class="sec" style="display:none">Salir</button>
+  </div>
+  <div id="controlesAR">
+    <button id="arMas" class="sec">Más grande</button>
+    <button id="arMenos" class="sec">Más pequeño</button>
+    <button id="arReal" class="sec">Tamaño real</button>
+    <button id="arGirar" class="sec">Girar 15°</button>
+    <button id="arSalir" class="sec">Salir de AR</button>
+  </div>
+  <div id="estado">Cargando el motor…</div>
+</div>
+
+<script type="module">
+import * as pc from 'playcanvas';
+
+/* ---------- Parámetros de la dirección ---------- */
+const params = new URLSearchParams(location.search);
+const SPLAT_URL = params.get('splat') || 'splat.ply';
+const MODELO_URL = params.get('modelo');                 // malla .glb (opcional)
+const HAY_SPLAT = !!params.get('splat') || !MODELO_URL;  // sin parámetros se busca splat.ply
+const ESCALA = parseFloat(params.get('escala')) || 1;
+const ESCALA_AR = parseFloat(params.get('escalaAR')) || 0.1;
+const VOLTEAR = params.get('voltear') !== '0';
+const SUELO = parseFloat(params.get('suelo')) || 0;
+const INICIO = (params.get('inicio') || '0,0').split(',').map(Number);
+const INICIO_X = isFinite(INICIO[0]) ? INICIO[0] : 0;
+const INICIO_Z = isFinite(INICIO[1]) ? INICIO[1] : 0;
+const DENTRO = params.get('dentro') === '1';
+const OJOS = parseFloat(params.get('ojos')) || 1.6;
+
+const $ = (id) => document.getElementById(id);
+const estado = (t) => { $('estado').textContent = t; };
+const esIphone = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+
+/* ---------- Aplicación (WebGL2: es el modo que funciona con WebXR) ---------- */
+const canvas = $('lienzo');
+const device = await pc.createGraphicsDevice(canvas, {
+    deviceTypes: [pc.DEVICETYPE_WEBGL2],
+    antialias: false,
+    xrCompatible: true
+});
+device.maxPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+
+const app = new pc.Application(canvas, { graphicsDevice: device });
+app.setCanvasFillMode(pc.FILLMODE_FILL_WINDOW);
+app.setCanvasResolution(pc.RESOLUTION_AUTO);
+window.addEventListener('resize', () => app.resizeCanvas());
+app.start();
+
+/* ---------- Escena: rig (origen del usuario en XR) > cámara ---------- */
+const rig = new pc.Entity('rig');
+const cam = new pc.Entity('camara');
+cam.addComponent('camera', {
+    clearColor: new pc.Color(0.05, 0.07, 0.10, 1),
+    fov: 60,
+    nearClip: 0.05,
+    farClip: 1000
+});
+rig.addChild(cam);
+app.root.addChild(rig);
+
+const mundo = new pc.Entity('mundo');          // lleva la escala y la posición del splat
+const splatEntidad = new pc.Entity('splat');   // lleva el giro y el centrado
+const modeloEntidad = new pc.Entity('modelo'); // contiene la malla .glb
+mundo.addChild(splatEntidad);
+mundo.addChild(modeloEntidad);
+app.scene.ambientLight = new pc.Color(1, 1, 1);  // luz pareja para ver las texturas de la malla tal cual
+app.root.addChild(mundo);
+mundo.setLocalScale(ESCALA, ESCALA, ESCALA);
+
+/* ---------- Carga del splat ---------- */
+let cargado = false;
+const orbita = { yaw: 30, pitch: 15, dist: 5, destino: new pc.Vec3(0, 1, 0) };
+const posDentro = new pc.Vec3(0, OJOS * ESCALA, 0);   // posición del observador en la vista "dentro"
+
+// Avanza (o retrocede) en horizontal según hacia dónde mira la vista "dentro"
+function avanzarDentro(metros) {
+    const ang = -orbita.yaw * pc.math.DEG_TO_RAD;
+    posDentro.x += -Math.sin(ang) * metros * ESCALA;
+    posDentro.z += -Math.cos(ang) * metros * ESCALA;
+}
+
+async function prepararSpz() {
+    if (!/\.spz(\?|$)/i.test(SPLAT_URL)) return;
+    try {
+        const mod = await import('https://cdn.jsdelivr.net/npm/playcanvas@2.24.4/scripts/esm/parsers/spz-parser.mjs');
+        app.loader.getHandler('gsplat').addParser(new mod.SpzParser(app));
+    } catch (e) {
+        console.warn('No se pudo registrar el lector SPZ:', e);
+    }
+}
+
+await prepararSpz();
+
+// Deja la vista lista una vez que el archivo cargó. alto = mitad de la altura; radio = mitad de la dimensión mayor
+function ajustarVista(alto, radio) {
+    orbita.destino.set(0, alto * ESCALA, 0);
+    orbita.dist = Math.max(radio * ESCALA * 2.2, 1.5);
+    if (DENTRO) {
+        orbita.pitch = 0;
+        posDentro.set(INICIO_X * ESCALA, OJOS * ESCALA, INICIO_Z * ESCALA);
+    }
+    cargado = true;
+    estado((DENTRO ? 'Listo. Arrastra para mirar alrededor, rueda o pellizco para avanzar.' : 'Listo. Arrastra para girar, rueda o pellizco para acercar.') + (esIphone ? ' Este iPhone no admite WebXR en el navegador: solo vista en pantalla.' : ''));
+    actualizarBotones();
+}
+
+if (HAY_SPLAT) {
+    estado('Cargando el splat: ' + SPLAT_URL + ' …');
+    const asset = new pc.Asset('splat', 'gsplat', { url: SPLAT_URL });
+    asset.on('error', (err) => {
+        estado('No se pudo cargar "' + SPLAT_URL + '". Revisa que el archivo esté junto a esta página y que la dirección tenga ?splat=nombre.ply. Detalle: ' + err);
+    });
+    asset.ready(() => {
+        splatEntidad.addComponent('gsplat', { asset });
+        if (VOLTEAR) splatEntidad.setLocalEulerAngles(0, 0, 180);
+
+        // Límites del splat en su propio sistema de coordenadas
+        const caja = asset.resource.aabb;
+        const c = caja.center;
+        const h = caja.halfExtents;
+        // Con el giro de 180° sobre Z, x e y cambian de signo
+        const cx = VOLTEAR ? -c.x : c.x;
+        const cy = VOLTEAR ? -c.y : c.y;
+        const cz = c.z;
+        // Centrado en x y z; el punto más bajo queda en y = 0 (más el ajuste "suelo")
+        splatEntidad.setLocalPosition(-cx, h.y - cy - SUELO, -cz);
+        ajustarVista(h.y, Math.max(h.x, h.y, h.z));
+    });
+    app.assets.add(asset);
+    app.assets.load(asset);
+}
+
+if (MODELO_URL) {
+    estado('Cargando la malla: ' + MODELO_URL + ' …');
+    const assetModelo = new pc.Asset('modelo', 'container', { url: MODELO_URL });
+    assetModelo.on('error', (err) => {
+        estado('No se pudo cargar "' + MODELO_URL + '". Revisa que el archivo esté junto a esta página y que la dirección tenga ?modelo=nombre.glb. Detalle: ' + err);
+    });
+    assetModelo.ready(() => {
+        const entidad = assetModelo.resource.instantiateRenderEntity();
+        modeloEntidad.addChild(entidad);
+
+        // Límites de la malla (en metros del archivo): se unen las cajas de todas sus piezas
+        const caja = new pc.BoundingBox();
+        let primera = true;
+        for (const render of entidad.findComponents('render')) {
+            for (const pieza of render.meshInstances) {
+                if (primera) { caja.copy(pieza.aabb); primera = false; } else { caja.add(pieza.aabb); }
+            }
+        }
+        if (primera) { estado('La malla no tiene geometría visible.'); return; }
+        const c = caja.center.clone().mulScalar(1 / ESCALA);          // la caja viene en coordenadas del mundo con escala
+        const h = caja.halfExtents.clone().mulScalar(1 / ESCALA);
+        modeloEntidad.setLocalPosition(-c.x, h.y - c.y - SUELO, -c.z);
+        ajustarVista(h.y, Math.max(h.x, h.y, h.z));
+    });
+    app.assets.add(assetModelo);
+    app.assets.load(assetModelo);
+}
+
+/* ---------- Vista de escritorio: órbita con puntero ---------- */
+const punteros = new Map();
+let distPellizco = 0;
+const dist2 = () => {
+    const p = [...punteros.values()];
+    return Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y);
+};
+canvas.addEventListener('pointerdown', (e) => {
+    canvas.setPointerCapture(e.pointerId);
+    punteros.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (punteros.size === 2) distPellizco = dist2();
+});
+canvas.addEventListener('pointermove', (e) => {
+    const p = punteros.get(e.pointerId);
+    if (!p) return;
+    const dx = e.clientX - p.x;
+    const dy = e.clientY - p.y;
+    p.x = e.clientX;
+    p.y = e.clientY;
+    if (punteros.size === 1) {
+        orbita.yaw -= dx * 0.3;
+        orbita.pitch = Math.max(-85, Math.min(85, orbita.pitch + dy * 0.3));
+    } else if (punteros.size === 2) {
+        const d = dist2();
+        if (d > 0 && distPellizco > 0) {
+            if (DENTRO) avanzarDentro((d - distPellizco) * 0.02);
+            else orbita.dist = Math.max(0.3, orbita.dist * distPellizco / d);
+        }
+        distPellizco = d;
+    }
+});
+const soltar = (e) => { punteros.delete(e.pointerId); };
+canvas.addEventListener('pointerup', soltar);
+canvas.addEventListener('pointercancel', soltar);
+canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    if (DENTRO) avanzarDentro(e.deltaY > 0 ? -0.3 : 0.3);
+    else orbita.dist = Math.max(0.3, orbita.dist * (e.deltaY > 0 ? 1.1 : 0.9));
+}, { passive: false });
+
+function actualizarOrbita() {
+    if (DENTRO) {
+        cam.setPosition(posDentro);
+        cam.setEulerAngles(orbita.pitch, -orbita.yaw, 0);
+        return;
+    }
+    const yaw = orbita.yaw * pc.math.DEG_TO_RAD;
+    const pitch = orbita.pitch * pc.math.DEG_TO_RAD;
+    const d = orbita.dist;
+    cam.setPosition(
+        orbita.destino.x + d * Math.sin(yaw) * Math.cos(pitch),
+        orbita.destino.y + d * Math.sin(pitch),
+        orbita.destino.z + d * Math.cos(yaw) * Math.cos(pitch)
+    );
+    cam.lookAt(orbita.destino);
+}
+
+/* ---------- WebXR: disponibilidad y botones ---------- */
+function actualizarBotones() {
+    const vr = app.xr.supported && app.xr.isAvailable(pc.XRTYPE_VR);
+    const ar = app.xr.supported && app.xr.isAvailable(pc.XRTYPE_AR);
+    $('btnVR').disabled = !(cargado && vr);
+    $('btnAR').disabled = !(cargado && ar);
+    $('btnVR').title = vr ? '' : 'Este navegador o dispositivo no ofrece VR';
+    $('btnAR').title = ar ? '' : 'Este navegador o dispositivo no ofrece AR (en iPhone no existe en el navegador)';
+}
+app.xr.on('available:' + pc.XRTYPE_VR, actualizarBotones);
+app.xr.on('available:' + pc.XRTYPE_AR, actualizarBotones);
+actualizarBotones();
+
+// El panel de botones sigue visible dentro de la AR del celular (superposición DOM)
+app.xr.domOverlay.root = $('ui');
+// Un toque sobre un botón no debe contar como "colocar el modelo"
+for (const el of document.querySelectorAll('button')) {
+    el.addEventListener('beforexrselect', (e) => e.preventDefault());
+}
+
+$('btnVR').addEventListener('click', () => {
+    app.xr.start(cam.camera, pc.XRTYPE_VR, pc.XRSPACE_LOCALFLOOR, {
+        callback: (err) => { if (err) estado('No se pudo iniciar VR: ' + err.message); }
+    });
+});
+$('btnAR').addEventListener('click', () => {
+    app.xr.start(cam.camera, pc.XRTYPE_AR, pc.XRSPACE_LOCALFLOOR, {
+        callback: (err) => { if (err) estado('No se pudo iniciar AR: ' + err.message); }
+    });
+});
+const salir = () => { if (app.xr.active) app.xr.end(); };
+$('btnSalir').addEventListener('click', salir);
+$('arSalir').addEventListener('click', salir);
+
+app.xr.on('error', (err) => estado('Error de WebXR: ' + err.message));
+
+/* ---------- Sesión VR: caminar por el espacio ---------- */
+const VELOCIDAD = 1.5;     // metros por segundo (palanca izquierda)
+const GIRO = 90;           // grados por segundo (palanca derecha)
+const adelante = new pc.Vec3();
+const lateral = new pc.Vec3();
+const antes = new pc.Vec3();
+const despues = new pc.Vec3();
+
+function moverVR(dt) {
+    for (const fuente of app.xr.input.inputSources) {
+        const gp = fuente.gamepad;
+        if (!gp || gp.axes.length < 4) continue;
+        const ex = gp.axes[2];
+        const ey = gp.axes[3];
+        if (Math.abs(ex) < 0.15 && Math.abs(ey) < 0.15) continue;
+        if (fuente.handedness === 'left') {
+            adelante.copy(cam.forward);
+            adelante.y = 0;
+            if (adelante.lengthSq() < 1e-6) continue;
+            adelante.normalize();
+            lateral.copy(cam.right);
+            lateral.y = 0;
+            lateral.normalize();
+            rig.translate(
+                (adelante.x * -ey + lateral.x * ex) * VELOCIDAD * dt, 0,
+                (adelante.z * -ey + lateral.z * ex) * VELOCIDAD * dt
+            );
+        } else if (fuente.handedness === 'right' && Math.abs(ex) > 0.15) {
+            // Giro alrededor de la cabeza, no del origen del rig
+            antes.copy(cam.getPosition());
+            rig.rotate(0, -ex * GIRO * dt, 0);
+            despues.copy(cam.getPosition());
+            rig.translate(antes.x - despues.x, 0, antes.z - despues.z);
+        }
+    }
+}
+
+/* ---------- Sesión AR: colocar el splat sobre una superficie ---------- */
+const material = new pc.StandardMaterial();
+material.useLighting = false;
+material.emissive = new pc.Color(0.2, 1, 0.8);
+material.update();
+const reticula = new pc.Entity('reticula');
+reticula.addComponent('render', { type: 'cylinder', material });
+reticula.setLocalScale(0.15, 0.004, 0.15);
+reticula.enabled = false;
+app.root.addChild(reticula);
+
+let escalaAR = ESCALA_AR;
+let hayImpacto = false;
+let colocado = false;
+let colorFondo = null;
+
+function aplicarEscalaAR() {
+    mundo.setLocalScale(escalaAR, escalaAR, escalaAR);
+}
+$('arMas').addEventListener('click', () => { escalaAR *= 1.25; aplicarEscalaAR(); });
+$('arMenos').addEventListener('click', () => { escalaAR /= 1.25; aplicarEscalaAR(); });
+$('arReal').addEventListener('click', () => { escalaAR = 1; aplicarEscalaAR(); });
+$('arGirar').addEventListener('click', () => { mundo.rotate(0, 15, 0); });
+
+function iniciarAR() {
+    colorFondo = cam.camera.clearColor.clone();
+    cam.camera.clearColor = new pc.Color(0, 0, 0, 0);   // fondo transparente: se ve la cámara del celular
+    rig.setPosition(0, 0, 0);
+    rig.setEulerAngles(0, 0, 0);
+    escalaAR = ESCALA_AR;
+    aplicarEscalaAR();
+    mundo.enabled = false;
+    colocado = false;
+    hayImpacto = false;
+    $('controlesAR').style.display = 'flex';
+    $('barra').style.display = 'none';
+    estado('Apunta al piso o a una mesa y mueve el celular despacio. Cuando aparezca el círculo, toca para colocar.');
+
+    if (app.xr.hitTest.supported) {
+        app.xr.hitTest.start({
+            spaceType: pc.XRSPACE_VIEWER,
+            callback: (err, fuenteImpacto) => {
+                if (err) { estado('Este equipo no detecta superficies; toca para colocar el modelo delante de ti.'); return; }
+                fuenteImpacto.on('result', (posicion, rotacion) => {
+                    hayImpacto = true;
+                    reticula.enabled = true;
+                    reticula.setPosition(posicion);
+                    reticula.setRotation(rotacion);
+                });
+            }
+        });
+    } else {
+        estado('Este equipo no detecta superficies; toca para colocar el modelo delante de ti.');
+    }
+}
+
+function terminarAR() {
+    cam.camera.clearColor = colorFondo || new pc.Color(0.05, 0.07, 0.10, 1);
+    reticula.enabled = false;
+    mundo.enabled = true;
+    mundo.setLocalScale(ESCALA, ESCALA, ESCALA);
+    mundo.setPosition(0, 0, 0);
+    mundo.setEulerAngles(0, 0, 0);
+    $('controlesAR').style.display = 'none';
+    $('barra').style.display = 'flex';
+}
+
+app.xr.input.on('select', () => {
+    if (app.xr.type !== pc.XRTYPE_AR) return;
+    if (hayImpacto) {
+        mundo.setPosition(reticula.getPosition());
+    } else {
+        // Sin detección de superficies: 1,5 m delante de la cámara, al nivel del piso de referencia
+        const p = cam.getPosition();
+        const f = cam.forward;
+        mundo.setPosition(p.x + f.x * 1.5, 0, p.z + f.z * 1.5);
+    }
+    mundo.enabled = true;
+    colocado = true;
+    estado('Colocado. Toca de nuevo para moverlo; usa los botones para cambiar el tamaño.');
+});
+
+/* ---------- Inicio y fin de sesión XR ---------- */
+app.xr.on('start', () => {
+    $('btnSalir').style.display = app.xr.type === pc.XRTYPE_VR ? 'inline-block' : 'none';
+    if (app.xr.type === pc.XRTYPE_AR) {
+        iniciarAR();
+    } else {
+        cam.setLocalPosition(0, 0, 0);
+        cam.setLocalEulerAngles(0, 0, 0);
+        rig.setPosition(INICIO_X * ESCALA, 0, INICIO_Z * ESCALA);
+        rig.setEulerAngles(0, 0, 0);
+        mundo.enabled = true;
+        estado('VR: palanca izquierda para caminar, derecha para girar.');
+    }
+});
+app.xr.on('end', () => {
+    if (reticula.enabled || $('controlesAR').style.display === 'flex') terminarAR();
+    $('btnSalir').style.display = 'none';
+    rig.setPosition(0, 0, 0);
+    rig.setEulerAngles(0, 0, 0);
+    estado('Sesión terminada. Arrastra para girar, rueda o pellizco para acercar.');
+    actualizarBotones();
+});
+
+/* ---------- Bucle ---------- */
+app.on('update', (dt) => {
+    if (app.xr.active) {
+        if (app.xr.type === pc.XRTYPE_VR) moverVR(dt);
+    } else if (cargado) {
+        actualizarOrbita();
+    }
+});
+</script>
+</body>
+</html>

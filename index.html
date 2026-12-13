@@ -34,7 +34,7 @@
   #ui { position: fixed; inset: 0; pointer-events: none; color: #fff; }
   #ui > * { pointer-events: auto; }
   #barra { position: absolute; left: 12px; right: 12px; top: 12px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  #estado { position: absolute; left: 12px; right: 12px; bottom: 12px; padding: 10px 14px; border-radius: 12px; background: rgba(13,17,23,.78); font-size: 14px; line-height: 1.35; }
+  #estado { pointer-events: none; position: absolute; left: 12px; right: 12px; bottom: 12px; padding: 10px 14px; border-radius: 12px; background: rgba(13,17,23,.78); font-size: 14px; line-height: 1.35; }
   button { font: inherit; font-weight: 600; font-size: 15px; color: #fff; background: #1f6feb; border: 0; border-radius: 12px; padding: 11px 18px; cursor: pointer; }
   button.sec { background: rgba(48,54,61,.92); }
   button:disabled { opacity: .45; cursor: default; }
@@ -76,6 +76,18 @@
   #ficha .col.on { border-color: #fff; }
   #ficha .chipt { display: inline-block; padding: 1px 9px; border-radius: 10px; color: #0d1117; font-weight: 600; margin: 4px 0; }
   #ficha p { white-space: pre-wrap; margin: 6px 0; }
+  #ficha { box-shadow: 0 10px 32px rgba(0,0,0,.5); border: 1px solid rgba(255,255,255,.08); animation: aparecer .14s ease-out; }
+  #ficha.edit { border-top: 3px solid #1f6feb; }
+  @keyframes aparecer { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  #ficha .nombre { font-size: 17px; font-weight: 700; line-height: 1.3; color: #fff; margin: 2px 0 4px; }
+  #ficha p { line-height: 1.5; color: #c9d1d9; }
+  #ficha button.pri, #elem button.pri { background: #1f6feb; }
+  #ficha button.peligro { color: #ff7b72; }
+  #elem button:focus-visible, #ficha button:focus-visible, #ficha input:focus-visible, #ficha textarea:focus-visible, #elem select:focus-visible { outline: 2px solid #79c0ff; outline-offset: 2px; }
+  #ficha .acciones { position: sticky; bottom: -10px; background: rgba(13,17,23,.97); padding: 8px 0 4px; margin: 4px 0 -4px; }
+  #ficha.edit img.foto { max-height: 20vh; }
+  @media (prefers-reduced-motion: reduce) { #ficha { animation: none; } }
+  @media (max-width: 759px) { #ficha { left: 0; right: 0; bottom: 0; width: auto; border-radius: 14px 14px 0 0; max-height: 55vh; } }
 </style>
 <script type="importmap">
 { "imports": { "playcanvas": "https://cdn.jsdelivr.net/npm/playcanvas@2.24.4/build/playcanvas.mjs" } }
@@ -1002,29 +1014,36 @@ function refrescarElem() {
         if (EDITAR) { const x = el('button', { className: 'sec' }); dobleToque(x, '×', () => borrarElemento(it.id)); x.title = 'Borrar'; fila.append(x); }
         L.appendChild(fila);
     });
-    if (!L.children.length) L.append(el('div', { className: 'tag', style: 'color:#8b949e;padding:6px 0', textContent: elementos.length ? 'Ningún elemento con estos filtros.' : 'Todavía no hay elementos.' }));
+    if (!L.children.length) L.append(el('div', { className: 'tag', style: 'color:#8b949e;padding:6px 0', textContent: elementos.length ? 'Ningún elemento con estos filtros.' : 'Todavía no hay elementos. Usa + Nota, + Imagen o + Objeto 3D para empezar.' }));
 }
 function cerrarFicha() { abierto = null; $('ficha').style.display = 'none'; refrescarElem(); }
 
-// Ficha de un elemento: editable, o solo de lectura con ?editar=0
-function abrirFicha(id) {
+// Ficha de un elemento. Dos modalidades: visualización (por defecto, al tocar un pin) y edición (botón "Editar"; ?editar=0 la quita)
+function abrirFicha(id, editando = false) {
     const it = porId(id);
     if (!it) { cerrarFicha(); return; }
+    if (!EDITAR) editando = false;
     abierto = id;
     if (innerWidth < 760) { $('elem').style.display = 'none'; $('btnElem').classList.remove('on'); }   // en pantallas angostas la ficha ocupa el lugar de la lista
     const f = $('ficha');
     f.textContent = '';
     f.style.display = 'block';
+    f.classList.toggle('edit', editando);
     const cerrar = el('button', { className: 'sec', textContent: '×', title: 'Cerrar' });
     cerrar.addEventListener('click', cerrarFicha);
-    f.append(el('div', { className: 'cab' }, el('b', { textContent: ICONO[it.tipo] + ' ' + NOMBRE_TIPO[it.tipo] }), cerrar));
+    f.append(el('div', { className: 'cab' }, el('b', { textContent: ICONO[it.tipo] + ' ' + NOMBRE_TIPO[it.tipo] + (editando ? ' · editando' : '') }), cerrar));
     const foto = it.tipo === 'imagen' && it.img ? el('img', { className: 'foto', src: it.img, alt: it.titulo }) : null;
-    if (!EDITAR) {
-        f.append(el('b', { textContent: it.titulo }));
+    if (!editando) {
+        f.append(el('div', { className: 'nombre', textContent: it.titulo }));
         if (it.etiqueta) { const c = el('div', {}, el('span', { className: 'chipt', textContent: '#' + it.etiqueta })); c.firstChild.style.background = it.color; f.append(c); }
         if (it.texto) f.append(el('p', { textContent: it.texto }));
         if (foto) f.append(foto);
         if (it.tipo === 'objeto') f.append(el('p', { style: 'color:#8b949e', textContent: 'Objeto 3D: ' + (it.archivo || '') }));
+        if (EDITAR) {
+            const ed = el('button', { className: 'pri', textContent: 'Editar' });
+            ed.addEventListener('click', () => abrirFicha(id, true));
+            f.append(el('div', { className: 'fila2 acciones' }, ed));
+        }
         refrescarElem();
         return;
     }
@@ -1039,7 +1058,7 @@ function abrirFicha(id) {
     COLORES.forEach((c) => {
         const b = el('span', { className: 'col' + (c === it.color ? ' on' : ''), title: c });
         b.style.background = c;
-        b.addEventListener('click', () => { it.color = c; sucio = true; abrirFicha(id); });
+        b.addEventListener('click', () => { it.color = c; sucio = true; abrirFicha(id, true); });
         cols.append(b);
     });
     f.append(cols);
@@ -1054,11 +1073,14 @@ function abrirFicha(id) {
         const eGir = el('span', { textContent: it.giro + '°' });
         f.append(el('label', { className: 'campo' }, 'Tamaño ', eEsc, esc), el('label', { className: 'campo' }, 'Giro ', eGir, gir));
     }
+    const listo = el('button', { className: 'pri', textContent: 'Listo' });
+    for (const campo of [titulo, etiqueta]) campo.addEventListener('keydown', (e) => { if (e.key === 'Enter') { etiqueta.blur(); abrirFicha(id, false); } });
+    listo.addEventListener('click', () => abrirFicha(id, false));
     const mover = el('button', { className: 'sec', textContent: 'Mover' });
     mover.addEventListener('click', () => { colocando = { mover: id }; estado('Toca el nuevo punto del modelo para "' + it.titulo + '". Esc cancela.'); });
-    const borrar = el('button', { className: 'sec' });
+    const borrar = el('button', { className: 'sec peligro' });
     dobleToque(borrar, 'Borrar', () => borrarElemento(id));
-    f.append(el('div', { className: 'fila2' }, mover, borrar));
+    f.append(el('div', { className: 'fila2 acciones' }, listo, mover, borrar));
     refrescarElem();
 }
 
@@ -1080,7 +1102,7 @@ function irA(id) {
         }
         const fx = p[0] - posDentro.x / ESCALA, fz = p[2] - posDentro.z / ESCALA;
         orbita.yaw = Math.atan2(fx, -fz) * pc.math.RAD_TO_DEG;
-        orbita.pitch = 0;
+        orbita.pitch = Math.max(-60, Math.min(60, Math.atan2(p[1] - y, Math.hypot(fx, fz)) * pc.math.RAD_TO_DEG));   // mira el elemento, no el horizonte
     } else {
         orbita.destino.set(p[0] * ESCALA, p[1] * ESCALA, p[2] * ESCALA);
         orbita.dist = Math.min(orbita.dist, 3 * ESCALA);
@@ -1096,14 +1118,22 @@ function colocarElemento(px, py) {
     colocando = null;
     if (c.mover != null) {
         const it = porId(c.mover);
-        if (it) { it.pos = p; aplicarObjeto(it); sucio = true; abrirFicha(it.id); estado('Elemento movido.'); }
+        if (it) { it.pos = p; aplicarObjeto(it); sucio = true; abrirFicha(it.id, true); estado('Elemento movido.'); }
         return;
     }
     const it = nuevoElemento(c.tipo, p, c.extra || {});
     if (c.tipo === 'objeto') cargarObjeto(it, c.url, c.archivo);
-    abrirFicha(it.id);
+    abrirFicha(it.id, true);
     estado(NOMBRE_TIPO[c.tipo] + ' colocada. Edita la ficha y luego "Guardar anotaciones".');
 }
+let pinSobre = null;      // id del pin bajo el puntero (solo mouse): muestra una vista previa
+canvas.addEventListener('pointermove', (e) => {
+    if (e.pointerType !== 'mouse' || e.buttons || colocando || midiendo) { if (pinSobre !== null) { pinSobre = null; canvas.style.cursor = ''; } return; }
+    const q = pinBajo(e.clientX, e.clientY);
+    pinSobre = q ? q.id : null;
+    canvas.style.cursor = q ? 'pointer' : '';
+});
+canvas.addEventListener('pointerleave', () => { pinSobre = null; canvas.style.cursor = ''; });
 function pinBajo(px, py) {
     const r = canvas.getBoundingClientRect();
     let mejor = null, md = Infinity;
@@ -1156,7 +1186,11 @@ $('btnAddObj').addEventListener('click', () => {
         estado('Toca el punto del modelo donde va el objeto. Al publicar, sube "' + a.name + '" junto al visor. Esc cancela.');
     });
 });
-window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && colocando) { colocando = null; estado('Cancelado.'); } });
+window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (colocando) { colocando = null; estado('Cancelado.'); }
+    else if (abierto !== null) cerrarFicha();
+});
 
 // Archivo de anotaciones
 function guardarJson() {
@@ -1214,6 +1248,7 @@ window.addEventListener('beforeunload', (e) => { if (sucio) { e.preventDefault()
 
 // Pines sobre el 3D (también salen en la captura de pantalla)
 function dibujarElementos() {
+    $('btnGuardarJson').classList.toggle('pri', sucio);   // el botón se destaca mientras haya cambios sin guardar
     pines.length = 0;
     if (!elementos.length) return;
     const camPos = cam.getPosition(), adelante = cam.forward;
@@ -1224,7 +1259,7 @@ function dibujarElementos() {
         if (w.clone().sub(camPos).dot(adelante) < 0.1) continue;
         const s = cam.camera.worldToScreen(w);
         if (s.x < -40 || s.y < -40 || s.x > canvas.clientWidth + 40 || s.y > canvas.clientHeight + 40) continue;
-        const sel = it.id === abierto, r = sel ? 14 : 11;
+        const sel = it.id === abierto, r = sel ? 14 : (it.id === pinSobre ? 13 : 11);
         ctx.beginPath(); ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
         ctx.fillStyle = it.color; ctx.fill();
         ctx.lineWidth = sel ? 3 : 2; ctx.strokeStyle = sel ? '#ffffff' : '#0d1117'; ctx.stroke();
@@ -1239,6 +1274,50 @@ function dibujarElementos() {
         }
         pines.push({ id: it.id, x: s.x, y: s.y, r });
     }
+    const sobre = pinSobre !== null ? porId(pinSobre) : null;
+    const q = sobre ? pines.find((p) => p.id === sobre.id) : null;
+    if (q) vistaPrevia(sobre, q);
+}
+// Vista previa al pasar el mouse: título, etiqueta, primeras líneas del texto y miniatura de la imagen
+function vistaPrevia(it, q) {
+    const ancho = 260, pad = 10, linea = 17;
+    ctx.font = '400 13px system-ui, Segoe UI, Roboto, sans-serif';
+    const lineas = [];
+    for (const parrafo of (it.texto || '').split('\n')) {
+        let actual = '';
+        for (const palabra of parrafo.split(' ')) {
+            const prueba = actual ? actual + ' ' + palabra : palabra;
+            if (ctx.measureText(prueba).width > ancho - pad * 2 && actual) { lineas.push(actual); actual = palabra; } else actual = prueba;
+        }
+        lineas.push(actual);
+        if (lineas.length >= 5) break;
+    }
+    const tl = lineas.slice(0, 5);
+    if (lineas.length > 5) tl[4] = tl[4].replace(/\s*\S*$/, '') + '…';
+    let foto = null;
+    if (it.tipo === 'imagen' && it.img) {
+        if (!it._im) { it._im = new Image(); it._im.src = it.img; }
+        if (it._im.complete && it._im.naturalWidth) foto = it._im;
+    }
+    const fh = foto ? Math.min(120, (ancho - pad * 2) * foto.naturalHeight / foto.naturalWidth) : 0;
+    const fw = foto ? fh * foto.naturalWidth / foto.naturalHeight : 0;
+    const alto = pad * 2 + 20 + (it.etiqueta ? linea : 0) + tl.length * linea + (foto ? fh + 6 : 0) + 16;
+    let x = q.x + q.r + 10, y = q.y - alto / 2;
+    if (x + ancho > canvas.clientWidth - 6) x = q.x - q.r - 10 - ancho;
+    y = Math.max(6, Math.min(y, canvas.clientHeight - alto - 6));
+    ctx.fillStyle = 'rgba(13,17,23,.96)'; ctx.strokeStyle = it.color; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.roundRect(x, y, ancho, alto, 10); ctx.fill(); ctx.stroke();
+    let cy = y + pad + 9;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.font = '700 14px system-ui, Segoe UI, Roboto, sans-serif'; ctx.fillStyle = '#ffffff';
+    ctx.fillText((it.titulo || NOMBRE_TIPO[it.tipo]).slice(0, 32), x + pad, cy);
+    cy += 20;
+    if (it.etiqueta) { ctx.font = '600 13px system-ui, Segoe UI, Roboto, sans-serif'; ctx.fillStyle = it.color; ctx.fillText('#' + it.etiqueta, x + pad, cy - 4); cy += linea - 4; }
+    ctx.font = '400 13px system-ui, Segoe UI, Roboto, sans-serif'; ctx.fillStyle = '#c9d1d9';
+    tl.forEach((l) => { ctx.fillText(l, x + pad, cy); cy += linea; });
+    if (foto) { ctx.drawImage(foto, x + pad, cy - 6, fw, fh); cy += fh + 6; }
+    ctx.font = '400 12px system-ui, Segoe UI, Roboto, sans-serif'; ctx.fillStyle = '#8b949e';
+    ctx.fillText('Clic para abrir', x + pad, y + alto - 12);
 }
 
 // Dibuja puntos, líneas, etiquetas y la lista de medidas encima del 3D

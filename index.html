@@ -36,6 +36,8 @@
   button { font: inherit; font-weight: 600; font-size: 15px; color: #fff; background: #1f6feb; border: 0; border-radius: 12px; padding: 11px 18px; cursor: pointer; }
   button.sec { background: rgba(48,54,61,.92); }
   button:disabled { opacity: .45; cursor: default; }
+  #capa { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  button.on { background: #d29922; color: #0d1117; }
   #controlesAR { display: none; position: absolute; right: 12px; top: 70px; flex-direction: column; gap: 8px; }
   #controlesAR button { min-width: 120px; }
 </style>
@@ -45,11 +47,16 @@
 </head>
 <body>
 <canvas id="lienzo"></canvas>
+<canvas id="capa"></canvas>
 <div id="ui">
   <div id="barra">
     <button id="btnVR" disabled>Entrar en VR</button>
     <button id="btnAR" disabled>Ver en AR</button>
     <button id="btnSalir" class="sec" style="display:none">Salir</button>
+    <button id="btnMedir" class="sec">Medir</button>
+    <button id="btnDeshacer" class="sec" disabled>Deshacer</button>
+    <button id="btnBorrar" class="sec" disabled>Borrar medidas</button>
+    <button id="btnCaptura" class="sec">Captura</button>
   </div>
   <div id="controlesAR">
     <button id="arMas" class="sec">Más grande</button>
@@ -132,7 +139,8 @@ let VOXEL = 0.05;         // tamaño del cubo: 5 cm para mallas, 15 cm para spla
 let RADIO_CUERPO = 0.15;
 const solido = new Map();            // voxel -> cantidad de puntos que caen dentro
 let umbralSolido = 1;
-let hayColision = false;
+let hayColision = false;   // la rejilla se usa para bloquear el paso
+let hayRejilla = false;    // la rejilla existe (también sirve para medir)
 const topes = { min: [0, 0, 0], max: [0, 0, 0] };
 const llave = (ix, iy, iz) => ((ix + 4096) * 8192 + (iy + 4096)) * 8192 + (iz + 4096);
 function marcar(x, y, z) {
@@ -189,7 +197,7 @@ function agregarMalla(entidad) {
 }
 // Calcula los límites de lo sólido y activa la colisión
 function cerrarColision() {
-    if (!COLISION || !solido.size) return;
+    if (!solido.size) return;
     const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
     for (const [k, n] of solido) {
         if (n < umbralSolido) continue;
@@ -201,13 +209,14 @@ function cerrarColision() {
     }
     if (!isFinite(mn[0])) return;
     topes.min = mn; topes.max = mx;
-    hayColision = true;
+    hayRejilla = true;
+    hayColision = COLISION;
 }
 // Busca un punto libre cerca del centro (en espiral) y le pone los ojos a altura de persona sobre el suelo.
 // El suelo de cada columna es el sólido más bajo de su entorno (así un hueco en el piso del escaneo no lo confunde con el techo);
 // entre los puntos libres se elige el más cercano al centro de los que están a la altura de suelo más baja.
 function elegirInicio() {
-    if (INICIO_DADO || !hayColision) return;
+    if (INICIO_DADO || !hayRejilla) return;
     const cx = (topes.min[0] + topes.max[0]) / 2, cz = (topes.min[2] + topes.max[2]) / 2;
     const sueloEn = (x, z) => {
         let mejor = Infinity;
@@ -316,7 +325,7 @@ if (HAY_SPLAT) {
         const cz = c.z;
         // Centrado en x y z; el punto más bajo queda en y = 0 (más el ajuste "suelo")
         splatEntidad.setLocalPosition(-cx, h.y - cy - SUELO, -cz);
-        if (COLISION && asset.resource.centers) agregarSplat(asset.resource.centers, splatEntidad.getLocalTransform());
+        if (asset.resource.centers) agregarSplat(asset.resource.centers, splatEntidad.getLocalTransform());
         cerrarColision();
         elegirInicio();
         ajustarVista(h.y, Math.max(h.x, h.y, h.z));
@@ -347,7 +356,7 @@ if (MODELO_URL) {
         const c = caja.center.clone().mulScalar(1 / ESCALA);          // la caja viene en coordenadas del mundo con escala
         const h = caja.halfExtents.clone().mulScalar(1 / ESCALA);
         modeloEntidad.setLocalPosition(-c.x, h.y - c.y - SUELO, -c.z);
-        if (COLISION) agregarMalla(entidad);
+        agregarMalla(entidad);
         cerrarColision();
         elegirInicio();
         ajustarVista(h.y, Math.max(h.x, h.y, h.z));
@@ -618,6 +627,149 @@ function moverTeclado(dt) {
     moverConColision(DENTRO ? posDentro : orbita.destino, dx, dy, dz);
 }
 
+/* ---------- Medición y captura ---------- */
+const capa = $('capa');
+const ctx = capa.getContext('2d');
+let midiendo = false;
+const medidas = [];      // cada una: { a: [x,y,z], b: [x,y,z] } en metros del modelo
+let pendiente = null;    // primer punto de una medida a medias
+const fmt = (m) => (m >= 1 ? m.toFixed(2) + ' m' : Math.round(m * 100) + ' cm');
+const aMundo = (p) => new pc.Vec3(p[0] * ESCALA, p[1] * ESCALA, p[2] * ESCALA);
+
+// Rayo desde un punto de la pantalla; avanza por la rejilla hasta el primer sólido. Devuelve [x,y,z] en metros del modelo o null
+function puntoBajoPantalla(px, py) {
+    if (!hayRejilla) return null;
+    const r = canvas.getBoundingClientRect();
+    const o = cam.camera.screenToWorld(px - r.left, py - r.top, cam.camera.nearClip);
+    const f = cam.camera.screenToWorld(px - r.left, py - r.top, cam.camera.farClip);
+    const d = f.clone().sub(o).normalize();
+    const om = o.clone().mulScalar(1 / ESCALA);
+    const paso = VOXEL * 0.5;
+    for (let t = 0.05; t < 150; t += paso) {
+        const x = om.x + d.x * t, y = om.y + d.y * t, z = om.z + d.z * t;
+        if (!ocupado(x, y, z)) continue;
+        let lo = t - paso, hi = t;                         // afina el golpe entre el último paso libre y este
+        for (let i = 0; i < 5; i++) {
+            const m = (lo + hi) / 2;
+            if (ocupado(om.x + d.x * m, om.y + d.y * m, om.z + d.z * m)) hi = m; else lo = m;
+        }
+        return [om.x + d.x * hi, om.y + d.y * hi, om.z + d.z * hi];
+    }
+    return null;
+}
+function actualizarBotonesMedicion() {
+    $('btnMedir').textContent = midiendo ? 'Dejar de medir' : 'Medir';
+    $('btnMedir').classList.toggle('on', midiendo);
+    $('btnDeshacer').disabled = !(medidas.length || pendiente);
+    $('btnBorrar').disabled = !(medidas.length || pendiente);
+}
+function tomarPunto(px, py) {
+    const p = puntoBajoPantalla(px, py);
+    if (!p) { estado('No se encontró superficie en ese punto. Toca sobre el modelo.'); return; }
+    if (!pendiente) {
+        pendiente = p;
+        estado('Primer punto puesto. Toca el segundo punto.');
+    } else {
+        const dist = Math.hypot(p[0] - pendiente[0], p[1] - pendiente[1], p[2] - pendiente[2]);
+        medidas.push({ a: pendiente, b: p });
+        pendiente = null;
+        estado('Medida ' + medidas.length + ': ' + fmt(dist) + '. Toca otro punto para seguir midiendo.');
+    }
+    actualizarBotonesMedicion();
+}
+$('btnMedir').addEventListener('click', () => {
+    midiendo = !midiendo;
+    if (midiendo && !hayRejilla) { midiendo = false; estado('Este archivo no permite medir (no se pudo leer su geometría).'); }
+    else estado(midiendo ? 'Medir: toca dos puntos del modelo. Arrastra para mover la vista.' : 'Medición desactivada.');
+    actualizarBotonesMedicion();
+});
+$('btnDeshacer').addEventListener('click', () => { if (pendiente) pendiente = null; else medidas.pop(); actualizarBotonesMedicion(); });
+$('btnBorrar').addEventListener('click', () => { medidas.length = 0; pendiente = null; actualizarBotonesMedicion(); });
+
+// Un toque corto (sin arrastre) con la medición activa pone un punto
+let toque = null;
+canvas.addEventListener('pointerdown', (e) => { toque = punteros.size === 1 ? { x: e.clientX, y: e.clientY, t: performance.now() } : null; });
+canvas.addEventListener('pointerup', (e) => {
+    if (midiendo && toque && Math.hypot(e.clientX - toque.x, e.clientY - toque.y) < 6 && performance.now() - toque.t < 600) tomarPunto(e.clientX, e.clientY);
+    toque = null;
+});
+
+// Dibuja puntos, líneas, etiquetas y la lista de medidas encima del 3D
+function dibujarMedidas() {
+    if (capa.width !== canvas.width || capa.height !== canvas.height) { capa.width = canvas.width; capa.height = canvas.height; }
+    const k = canvas.width / Math.max(1, canvas.clientWidth);
+    ctx.setTransform(k, 0, 0, k, 0, 0);
+    ctx.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight);
+    if (app.xr.active || (!medidas.length && !pendiente)) return;
+    const camPos = cam.getPosition();
+    const adelante = cam.forward;
+    const proyectar = (p) => {
+        const w = aMundo(p);
+        if (w.clone().sub(camPos).dot(adelante) < 0.05) return null;   // detrás de la cámara
+        const s = cam.camera.worldToScreen(w);
+        return { x: s.x, y: s.y };
+    };
+    const punto = (q, color) => {
+        ctx.beginPath(); ctx.arc(q.x, q.y, 6, 0, Math.PI * 2);
+        ctx.fillStyle = color; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#0d1117'; ctx.stroke();
+    };
+    ctx.font = '600 14px system-ui, Segoe UI, Roboto, sans-serif';
+    ctx.textBaseline = 'middle';
+    medidas.forEach((m, i) => {
+        const qa = proyectar(m.a), qb = proyectar(m.b);
+        const dist = Math.hypot(m.a[0] - m.b[0], m.a[1] - m.b[1], m.a[2] - m.b[2]);
+        if (qa && qb) {
+            ctx.lineCap = 'round';
+            ctx.beginPath(); ctx.moveTo(qa.x, qa.y); ctx.lineTo(qb.x, qb.y);
+            ctx.lineWidth = 5; ctx.strokeStyle = '#0d1117'; ctx.stroke();
+            ctx.lineWidth = 2.5; ctx.strokeStyle = '#f2cc60'; ctx.stroke();
+            punto(qa, '#f2cc60'); punto(qb, '#f2cc60');
+            const txt = (i + 1) + ' · ' + fmt(dist);
+            const w = ctx.measureText(txt).width + 14, mx = (qa.x + qb.x) / 2, my = (qa.y + qb.y) / 2;
+            ctx.fillStyle = 'rgba(13,17,23,.88)'; ctx.fillRect(mx - w / 2, my - 12, w, 24);
+            ctx.fillStyle = '#f2cc60'; ctx.textAlign = 'center'; ctx.fillText(txt, mx, my);
+        }
+    });
+    if (pendiente) { const q = proyectar(pendiente); if (q) punto(q, '#58a6ff'); }
+    // Lista de medidas (también queda en la captura)
+    if (medidas.length) {
+        ctx.textAlign = 'left';
+        const alto = 24 + medidas.length * 22;
+        ctx.fillStyle = 'rgba(13,17,23,.82)'; ctx.fillRect(12, canvas.clientHeight - 70 - alto, 190, alto);
+        ctx.fillStyle = '#fff'; ctx.fillText('Medidas', 22, canvas.clientHeight - 70 - alto + 16);
+        ctx.fillStyle = '#f2cc60';
+        medidas.forEach((m, i) => {
+            const dist = Math.hypot(m.a[0] - m.b[0], m.a[1] - m.b[1], m.a[2] - m.b[2]);
+            ctx.fillText((i + 1) + ' · ' + fmt(dist), 22, canvas.clientHeight - 70 - alto + 16 + (i + 1) * 22);
+        });
+    }
+}
+
+// Captura: PNG con la vista y las medidas dibujadas encima
+let pedirCaptura = false;
+$('btnCaptura').addEventListener('click', () => {
+    if (app.xr.active) { estado('La captura no está disponible dentro de VR ni de AR.'); return; }
+    pedirCaptura = true;
+});
+app.on('postrender', () => {
+    if (!pedirCaptura) return;
+    pedirCaptura = false;
+    const o = document.createElement('canvas');
+    o.width = canvas.width; o.height = canvas.height;
+    const c = o.getContext('2d');
+    c.drawImage(canvas, 0, 0);
+    c.drawImage(capa, 0, 0, o.width, o.height);
+    o.toBlob((blob) => {
+        if (!blob) { estado('No se pudo generar la captura.'); return; }
+        const f = new Date(), dd = (n) => String(n).padStart(2, '0');
+        const nombre = 'captura-' + f.getFullYear() + dd(f.getMonth() + 1) + dd(f.getDate()) + '-' + dd(f.getHours()) + dd(f.getMinutes()) + dd(f.getSeconds()) + '.png';
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob); a.download = nombre; a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+        estado('Captura guardada: ' + nombre);
+    }, 'image/png');
+});
+
 /* ---------- Bucle ---------- */
 app.on('update', (dt) => {
     if (app.xr.active) {
@@ -625,6 +777,7 @@ app.on('update', (dt) => {
     } else if (cargado) {
         moverTeclado(dt);
         actualizarOrbita();
+        dibujarMedidas();
     }
 });
 </script>

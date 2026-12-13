@@ -102,12 +102,14 @@
   #recorrido label.campo { display: block; margin: 8px 0; color: #8b949e; }
   #recorrido input[type=text], #recorrido textarea { width: 100%; box-sizing: border-box; font: inherit; color: #fff; background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 7px 9px; margin-top: 3px; }
   #recorrido button:focus-visible, #gira button:focus-visible, #recorrido input:focus-visible, #recorrido textarea:focus-visible { outline: 2px solid #79c0ff; outline-offset: 2px; }
-  #gira { display: none; position: absolute; left: 50%; transform: translateX(-50%); bottom: 70px; width: min(520px, calc(100% - 24px)); box-sizing: border-box; background: rgba(13,17,23,.95); border: 1px solid rgba(255,255,255,.08); border-radius: 12px; padding: 12px 16px; z-index: 5; box-shadow: 0 10px 32px rgba(0,0,0,.5); flex-direction: column; gap: 6px; }
+  #gira { display: none; position: absolute; left: 50%; transform: translateX(-50%); bottom: 70px; width: min(520px, calc(100% - 24px)); box-sizing: border-box; background: rgba(13,17,23,.95); border: 1px solid rgba(255,255,255,.08); border-radius: 12px; padding: 12px 16px; z-index: 7; box-shadow: 0 10px 32px rgba(0,0,0,.5); flex-direction: column; gap: 6px; }
   #gira .paso { color: #8b949e; font-size: 13px; }
   #gira .nombre { font-size: 17px; font-weight: 700; color: #fff; line-height: 1.3; }
   #gira .cuerpo { color: #c9d1d9; line-height: 1.5; white-space: pre-wrap; }
   #gira .acc { display: flex; gap: 6px; margin-top: 4px; }
   #gira .acc .esp { flex: 1; }
+  #gira select { font: inherit; font-size: 14px; padding: 5px 8px; border-radius: 9px; background: #161b22; color: #fff; border: 1px solid #30363d; }
+  #mini { display: none; position: absolute; left: 12px; top: 112px; width: 176px; height: 176px; border-radius: 12px; background: rgba(13,17,23,.82); border: 1px solid rgba(255,255,255,.1); z-index: 3; cursor: crosshair; touch-action: none; }
 </style>
 <script type="importmap">
 { "imports": { "playcanvas": "https://cdn.jsdelivr.net/npm/playcanvas@2.24.4/build/playcanvas.mjs" } }
@@ -134,6 +136,7 @@
     <button id="btnCaptura" class="sec">Captura</button>
     <button id="btnElem" class="sec">Elementos</button>
     <button id="btnRecorrido" class="sec">Recorrido</button>
+    <button id="btnMini" class="sec">Minimapa</button>
     <button id="btnPelota" class="sec">Pelota (F)</button>
     <button id="btnQuitarPelota" class="sec" style="display:none">Quitar pelota</button>
     <button id="btnAjustes" class="sec">Ajustes</button>
@@ -145,6 +148,7 @@
     <button id="arGirar" class="sec">Girar 15°</button>
     <button id="arSalir" class="sec">Salir de AR</button>
   </div>
+  <canvas id="mini" width="176" height="176" title="Minimapa: toca un punto libre para ir"></canvas>
   <div id="lista"></div>
   <div id="elem">
     <div class="titulo">Elementos del espacio</div>
@@ -159,6 +163,7 @@
     <div class="fila2" id="elemArchivo">
       <button id="btnGuardarJson" class="sec">Guardar anotaciones</button>
       <button id="btnCargarJson" class="sec">Cargar archivo</button>
+      <button id="btnDescartar" class="sec" title="Borra el borrador de este navegador y vuelve al archivo publicado">Descartar borrador</button>
     </div>
   </div>
   <div id="ficha"></div>
@@ -175,7 +180,7 @@
     <div class="paso" id="giraPaso"></div>
     <div class="nombre" id="giraNombre"></div>
     <div class="cuerpo" id="giraTexto"></div>
-    <div class="acc"><button id="giraPrev" class="sec">Anterior</button><button id="giraNext" class="pri">Siguiente</button><span class="esp"></span><button id="giraSalir" class="sec">Salir</button></div>
+    <div class="acc"><button id="giraPrev" class="sec">Anterior</button><button id="giraNext" class="pri">Siguiente</button><span class="esp"></span><select id="giraVel" title="Velocidad de las transiciones"><option value="1.7">Lenta</option><option value="1" selected>Normal</option><option value="0.55">Rápida</option></select><button id="giraSalir" class="sec">Salir</button></div>
   </div>
   <div id="ajustes"></div>
   <div id="estado">Cargando el motor…</div>
@@ -1230,8 +1235,11 @@ window.addEventListener('keydown', (e) => {
 });
 
 // Archivo de anotaciones
+function armarDatos() {
+    return { version: 1, fuente: modoAplicado || undefined, recorrido: vistas.length ? vistas.map((v) => ({ titulo: v.titulo, texto: v.texto, dentro: v.dentro, pos: v.pos.map((x) => +x.toFixed(3)), yaw: +v.yaw.toFixed(1), pitch: +v.pitch.toFixed(1), dist: v.dist != null ? +v.dist.toFixed(3) : undefined })) : undefined, elementos: elementos.map((e) => ({ tipo: e.tipo, pos: e.pos.map((v) => +v.toFixed(3)), titulo: e.titulo, texto: e.texto, etiqueta: e.etiqueta, color: e.color, img: e.img, archivo: e.archivo, escala: e.tipo === 'objeto' ? e.escala : undefined, giro: e.tipo === 'objeto' ? e.giro : undefined })) };
+}
 function guardarJson() {
-    const datos = { version: 1, fuente: modoAplicado || undefined, recorrido: vistas.length ? vistas.map((v) => ({ titulo: v.titulo, texto: v.texto, dentro: v.dentro, pos: v.pos.map((x) => +x.toFixed(3)), yaw: +v.yaw.toFixed(1), pitch: +v.pitch.toFixed(1), dist: v.dist != null ? +v.dist.toFixed(3) : undefined })) : undefined, elementos: elementos.map((e) => ({ tipo: e.tipo, pos: e.pos.map((v) => +v.toFixed(3)), titulo: e.titulo, texto: e.texto, etiqueta: e.etiqueta, color: e.color, img: e.img, archivo: e.archivo, escala: e.tipo === 'objeto' ? e.escala : undefined, giro: e.tipo === 'objeto' ? e.giro : undefined })) };
+    const datos = armarDatos();
     const a = el('a', { href: URL.createObjectURL(new Blob([JSON.stringify(datos, null, 1)], { type: 'application/json' })), download: 'anotaciones.json' });
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
@@ -1263,8 +1271,37 @@ $('btnCargarJson').addEventListener('click', () => pedirArchivo('.json,applicati
     try { const n = cargarJson(await a.text()); estado(n + ' elementos cargados desde ' + a.name + '.'); }
     catch (e) { estado('Ese archivo no es un archivo de anotaciones válido.'); }
 }));
-fetch(NOTAS_URL).then((r) => (r.ok ? r.text() : null)).then((t) => { if (t) { const n = cargarJson(t); if (n) estado(n + ' elementos cargados de ' + NOTAS_URL + '.'); if (params.get('recorrido') === '1' && vistas.length) { const espera = setInterval(() => { if (cargado) { clearInterval(espera); iniciarTour(0); } }, 300); } } }).catch(() => {});
-window.addEventListener('beforeunload', (e) => { if (sucio) { e.preventDefault(); e.returnValue = ''; } });
+// Borrador automático en este navegador: si se cierra o se recarga la página, lo editado se recupera. Solo con edición activa.
+const CLAVE_BORRADOR = 'visorXR_borrador|' + location.pathname + '|' + NOTAS_URL;
+let borradorGuardado = false, avisoBorrador = false;
+function guardarBorrador() {
+    if (!EDITAR || !sucio) return;
+    try { localStorage.setItem(CLAVE_BORRADOR, JSON.stringify(armarDatos())); borradorGuardado = true; }
+    catch (e) { if (!avisoBorrador) { avisoBorrador = true; estado('No se pudo guardar el borrador automático (poco espacio en el navegador, por las imágenes). Usa "Guardar anotaciones" para no perder el trabajo.'); } }
+}
+setInterval(guardarBorrador, 2000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') guardarBorrador(); });
+function leerBorrador() { try { return EDITAR ? localStorage.getItem(CLAVE_BORRADOR) : null; } catch (e) { return null; } }
+function arrancarRecorrido() {
+    if (params.get('recorrido') !== '1' || !vistas.length) return;
+    const espera = setInterval(() => { if (cargado) { clearInterval(espera); iniciarTour(0); } }, 300);
+}
+// Se ejecuta cuando el script terminó de definir todo (si no, las funciones de más abajo aún no existen)
+setTimeout(() => {
+const borrador = leerBorrador();
+let recuperado = false;
+if (borrador) {
+    try { const n = cargarJson(borrador); recuperado = true; borradorGuardado = true; sucio = true; refrescarElem(); const aviso = () => { sucio = true; refrescarElem(); estado('Recuperé tu borrador (' + n + ' elementos y ' + vistas.length + ' vistas) de este navegador. Para publicarlo usa "Guardar anotaciones"; para volver al archivo publicado, "Descartar borrador".'); }; const w = setInterval(() => { if (cargado) { clearInterval(w); setTimeout(aviso, 400); } }, 300); arrancarRecorrido(); }
+    catch (e) { recuperado = false; console.warn('Borrador no recuperable:', e); }
+}
+if (!recuperado) fetch(NOTAS_URL).then((r) => (r.ok ? r.text() : null)).then((t) => { if (t) { const n = cargarJson(t); if (n) estado(n + ' elementos cargados de ' + NOTAS_URL + '.'); arrancarRecorrido(); } }).catch(() => {});
+}, 0);
+$('btnDescartar').addEventListener('click', () => {
+    try { localStorage.removeItem(CLAVE_BORRADOR); } catch (e) { /* sin acceso al almacenamiento */ }
+    sucio = false;
+    location.reload();
+});
+window.addEventListener('beforeunload', (e) => { guardarBorrador(); if (sucio && avisoBorrador) { e.preventDefault(); e.returnValue = ''; } });   // solo avisa si el borrador no se pudo guardar
 
 // Panel: abrir y cerrar, filtros por tipo y por etiqueta
 {
@@ -1275,7 +1312,7 @@ window.addEventListener('beforeunload', (e) => { if (sucio) { e.preventDefault()
         caja.append(el('label', { className: 'chip' }, cb, n));
     });
     $('elemEtiqueta').addEventListener('change', () => { filtroEtiqueta = $('elemEtiqueta').value; aplicarFiltros(); });
-    if (!EDITAR) { $('elemAgregar').style.display = 'none'; $('btnGuardarJson').style.display = 'none'; $('btnCargarJson').style.display = 'none'; }
+    if (!EDITAR) { $('elemAgregar').style.display = 'none'; $('btnGuardarJson').style.display = 'none'; $('btnCargarJson').style.display = 'none'; $('btnDescartar').style.display = 'none'; }
     $('btnElem').addEventListener('click', () => {
         const abrir = $('elem').style.display !== 'block';
         $('elem').style.display = abrir ? 'block' : 'none';
@@ -1365,6 +1402,7 @@ const vistas = [];       // { titulo, texto, dentro, pos:[x,y,z] en metros del m
 let vistaSel = -1;       // vista que se está editando
 let tour = null;         // { i } mientras se reproduce
 let anim = null;         // transición de cámara en curso
+let velTour = 1;         // multiplicador de la duración: lenta 1.7, normal 1, rápida 0.55
 const sinMovimiento = window.matchMedia('(prefers-reduced-motion: reduce)');
 function camaraActual() {
     return DENTRO
@@ -1376,14 +1414,117 @@ function aplicarCamara(c) {
     else { orbita.destino.set(c.pos[0], c.pos[1], c.pos[2]); if (c.dist != null) orbita.dist = c.dist; }
     orbita.yaw = c.yaw; orbita.pitch = c.pitch;
 }
-function irAVista(v) {
+// Camino libre de paredes entre dos puntos (metros del modelo): línea recta si no choca; si choca, busca por la cuadrícula (A*) y la simplifica
+class MonticuloMin {
+    constructor() { this.a = []; }
+    get size() { return this.a.length; }
+    push(n, p) {
+        const a = this.a; a.push([p, n]);
+        let i = a.length - 1;
+        while (i > 0) { const j = (i - 1) >> 1; if (a[j][0] <= a[i][0]) break; [a[i], a[j]] = [a[j], a[i]]; i = j; }
+    }
+    pop() {
+        const a = this.a, tope = a[0], ultimo = a.pop();
+        if (a.length) {
+            a[0] = ultimo;
+            let i = 0;
+            for (;;) {
+                const l = 2 * i + 1, r = l + 1;
+                let m = i;
+                if (l < a.length && a[l][0] < a[m][0]) m = l;
+                if (r < a.length && a[r][0] < a[m][0]) m = r;
+                if (m === i) break;
+                [a[i], a[m]] = [a[m], a[i]]; i = m;
+            }
+        }
+        return tope[1];
+    }
+}
+function caminoLibre(x0, z0, x1, z1, y) {
+    const lineaLibre = (ax, az, bx, bz) => {
+        const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 0.03));   // paso fino: una pared de un vóxel no se cuela entre muestras
+        for (let i = 1; i < n; i++) { const t = i / n; if (chocaCuerpo(ax + (bx - ax) * t, y, az + (bz - az) * t)) return false; }
+        return true;
+    };
+    if (lineaLibre(x0, z0, x1, z1)) return [[x0, z0], [x1, z1]];
+    const C = 0.15;
+    const minX = Math.min(topes.min[0], x0, x1) - 0.6, minZ = Math.min(topes.min[2], z0, z1) - 0.6;
+    const W = Math.ceil((Math.max(topes.max[0], x0, x1) + 0.6 - minX) / C) + 1, H = Math.ceil((Math.max(topes.max[2], z0, z1) + 0.6 - minZ) / C) + 1;
+    if (W * H > 90000) return null;
+    const estado0 = new Int8Array(W * H);   // 0 sin probar, 1 libre, 2 bloqueado
+    const libre = (i, j) => {
+        if (i < 0 || j < 0 || i >= W || j >= H) return false;
+        const k = j * W + i;
+        if (!estado0[k]) estado0[k] = chocaCuerpo(minX + i * C, y, minZ + j * C) ? 2 : 1;
+        return estado0[k] === 1;
+    };
+    const si = Math.round((x0 - minX) / C), sj = Math.round((z0 - minZ) / C), gi = Math.round((x1 - minX) / C), gj = Math.round((z1 - minZ) / C);
+    estado0[sj * W + si] = 1; estado0[gj * W + gi] = 1;   // salida y llegada se dan por buenas
+    const g = new Float32Array(W * H).fill(Infinity), padre = new Int32Array(W * H).fill(-1), cerrado = new Uint8Array(W * H);
+    const h = (i, j) => Math.hypot(i - gi, j - gj);
+    const abierto = new MonticuloMin();
+    g[sj * W + si] = 0; abierto.push(sj * W + si, h(si, sj));
+    let hallado = false, vueltas = 0;
+    while (abierto.size && vueltas++ < 200000) {
+        const k = abierto.pop();
+        if (cerrado[k]) continue;
+        cerrado[k] = 1;
+        const i = k % W, j = (k - i) / W;
+        if (i === gi && j === gj) { hallado = true; break; }
+        for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+            if (!di && !dj) continue;
+            const ni = i + di, nj = j + dj;
+            if (!libre(ni, nj)) continue;
+            if (!lineaLibre(minX + i * C, minZ + j * C, minX + ni * C, minZ + nj * C)) continue;   // el tramo entero debe estar libre, no solo sus extremos
+            const nk = nj * W + ni, ng = g[k] + Math.hypot(di, dj);
+            if (ng < g[nk]) { g[nk] = ng; padre[nk] = k; abierto.push(nk, ng + h(ni, nj)); }
+        }
+    }
+    if (!hallado) return null;
+    const pts = [];
+    for (let k = gj * W + gi; k !== -1; k = padre[k]) { const i = k % W, j = (k - i) / W; pts.push([minX + i * C, minZ + j * C]); }
+    pts.reverse();
+    pts[0] = [x0, z0]; pts[pts.length - 1] = [x1, z1];
+    const salida = [pts[0]];   // simplifica: desde cada punto salta al más lejano que se ve en línea recta
+    let a = 0;
+    while (a < pts.length - 1) {
+        let b = pts.length - 1;
+        while (b > a + 1 && !lineaLibre(pts[a][0], pts[a][1], pts[b][0], pts[b][1])) b--;
+        salida.push(pts[b]); a = b;
+    }
+    return salida;
+}
+function medirCamino(pts) {
+    const acum = [0];
+    for (let i = 1; i < pts.length; i++) acum.push(acum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+    return { pts, acum, total: acum[acum.length - 1] };
+}
+function puntoEnCamino(c, k) {
+    const s = k * c.total;
+    let i = 1;
+    while (i < c.acum.length - 1 && c.acum[i] < s) i++;
+    const t = c.acum[i] === c.acum[i - 1] ? 1 : (s - c.acum[i - 1]) / (c.acum[i] - c.acum[i - 1]);
+    return [c.pts[i - 1][0] + (c.pts[i][0] - c.pts[i - 1][0]) * t, c.pts[i - 1][1] + (c.pts[i][1] - c.pts[i - 1][1]) * t];
+}
+
+function irAVista(v, factor = 1) {
     if (v.dentro !== DENTRO) { estado('Esta vista se guardó con la cámara ' + (v.dentro ? 'desde adentro' : 'exterior') + '. Abre el visor con ?dentro=' + (v.dentro ? '1' : '0') + ' para verla.'); return; }
     const hasta = { pos: v.pos.map((x) => x * ESCALA), yaw: v.yaw, pitch: v.pitch, dist: v.dist != null ? v.dist * ESCALA : null };
     if (sinMovimiento.matches) { aplicarCamara(hasta); anim = null; return; }
     const d = camaraActual();
     const desde = { pos: d.pos.map((x) => x * ESCALA), yaw: d.yaw, pitch: d.pitch, dist: orbita.dist };
     hasta.yaw = desde.yaw + ((((hasta.yaw - desde.yaw) % 360) + 540) % 360 - 180);   // gira por el camino corto
-    anim = { t: 0, dur: 1.2, desde, hasta };
+    // Desde adentro la cámara sigue un camino libre de paredes; si no lo hay, va en línea recta y se avisa
+    let camino = null;
+    if (DENTRO && hayColision) {
+        const yRef = (desde.pos[1] + hasta.pos[1]) / 2 / ESCALA;
+        const pts = caminoLibre(desde.pos[0] / ESCALA, desde.pos[2] / ESCALA, hasta.pos[0] / ESCALA, hasta.pos[2] / ESCALA, yRef);
+        if (pts) camino = medirCamino(pts); else estado('No encontré un camino libre hasta esa vista: la transición va en línea recta y puede cruzar paredes.');
+    }
+    const dPos = camino ? camino.total : Math.hypot(hasta.pos[0] - desde.pos[0], hasta.pos[1] - desde.pos[1], hasta.pos[2] - desde.pos[2]) / ESCALA;
+    const dZoom = hasta.dist != null ? Math.abs(hasta.dist - desde.dist) / ESCALA : 0;
+    const base = 2.5 + dPos * 0.9 + dZoom * 0.3 + Math.abs(hasta.yaw - desde.yaw) / 35 + Math.abs(hasta.pitch - desde.pitch) / 60;   // más lejos o más giro, más tiempo
+    anim = { t: 0, dur: Math.min(14, base) * velTour * factor, desde, hasta, camino };
 }
 function animarCamara(dt) {
     if (!anim) return;
@@ -1392,7 +1533,9 @@ function animarCamara(dt) {
     let k = Math.min(1, anim.t / anim.dur);
     k = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
     const l = (a, b) => a + (b - a) * k;
-    aplicarCamara({ pos: anim.desde.pos.map((v, i) => l(v, anim.hasta.pos[i])), yaw: l(anim.desde.yaw, anim.hasta.yaw), pitch: l(anim.desde.pitch, anim.hasta.pitch), dist: anim.hasta.dist != null ? l(anim.desde.dist, anim.hasta.dist) : null });
+    let pos = anim.desde.pos.map((v, i) => l(v, anim.hasta.pos[i]));
+    if (anim.camino) { const [px, pz] = puntoEnCamino(anim.camino, k); pos = [px * ESCALA, pos[1], pz * ESCALA]; }
+    aplicarCamara({ pos, yaw: l(anim.desde.yaw, anim.hasta.yaw), pitch: l(anim.desde.pitch, anim.hasta.pitch), dist: anim.hasta.dist != null ? l(anim.desde.dist, anim.hasta.dist) : null });
     if (anim.t >= anim.dur) anim = null;
 }
 canvas.addEventListener('pointerdown', () => { anim = null; });
@@ -1453,6 +1596,7 @@ function mostrarPaso() {
 function iniciarTour(i = 0) {
     if (!vistas.length) return;
     tour = { i };
+    cerrarFicha();
     $('recorrido').style.display = 'none'; $('btnRecorrido').classList.remove('on');
     $('elem').style.display = 'none'; $('btnElem').classList.remove('on');
     $('gira').style.display = 'flex';
@@ -1471,6 +1615,7 @@ $('btnPlay').addEventListener('click', () => iniciarTour(Math.max(0, vistaSel)))
 $('giraPrev').addEventListener('click', () => pasoTour(-1));
 $('giraNext').addEventListener('click', () => pasoTour(1));
 $('giraSalir').addEventListener('click', terminarTour);
+$('giraVel').addEventListener('change', () => { velTour = parseFloat($('giraVel').value); });
 window.addEventListener('keydown', (e) => {
     if (!tour || escribiendo(e)) return;
     if (e.key === 'ArrowRight') pasoTour(1);
@@ -1485,6 +1630,93 @@ $('btnRecorrido').addEventListener('click', () => {
     refrescarVistas();
 });
 refrescarVistas();
+
+/* ---------- Minimapa: planta vista desde arriba con tu posición, los elementos y las vistas del recorrido ---------- */
+const MINI = 176;
+let miniVisible = innerWidth >= 760;   // en pantallas angostas arranca oculto; el botón "Minimapa" lo muestra
+const plantas = {};                    // fuente -> { canvas, minX, minZ, ancho, alto } en metros del modelo
+// Pared u objeto = sólido entre 40 cm y 2 m sobre el suelo de entrada; suelo = sólido por debajo de 40 cm. Arriba = -Z (vista desde +Y sin espejo).
+function construirPlanta() {
+    const f = modoAplicado;
+    if (!f || !hayRejilla) return null;
+    if (plantas[f]) return plantas[f];
+    const iMin = Math.floor(topes.min[0] / VOXEL), kMin = Math.floor(topes.min[2] / VOXEL);
+    const an = Math.ceil((topes.max[0] - topes.min[0]) / VOXEL) + 1, al = Math.ceil((topes.max[2] - topes.min[2]) / VOXEL) + 1;
+    if (an * al > 4e6) return null;
+    const cv = document.createElement('canvas');
+    cv.width = an; cv.height = al;
+    const g = cv.getContext('2d');
+    const img = g.createImageData(an, al);
+    const pintar = (x, z, r, gr, b) => { const o = (z * an + x) * 4; img.data[o] = r; img.data[o + 1] = gr; img.data[o + 2] = b; img.data[o + 3] = 255; };
+    const y0 = ini.piso;
+    const pared = new Uint8Array(an * al);
+    for (const [k, n] of solido) {
+        if (n < umbralSolido) continue;
+        const iz = k % 8192 - 4096, iy = Math.floor(k / 8192) % 8192 - 4096, ix = Math.floor(k / 67108864) - 4096;
+        const x = ix - iMin, z = iz - kMin;
+        if (x < 0 || z < 0 || x >= an || z >= al) continue;
+        const y = iy * VOXEL;
+        if (y >= y0 + 0.4 && y < y0 + 2.0) { pared[z * an + x] = 1; pintar(x, z, 230, 237, 243); }
+        else if (y < y0 + 0.4 && !pared[z * an + x]) pintar(x, z, 42, 74, 107);
+    }
+    g.putImageData(img, 0, 0);
+    return (plantas[f] = { canvas: cv, minX: iMin * VOXEL, minZ: kMin * VOXEL, ancho: an * VOXEL, alto: al * VOXEL });
+}
+function dibujarMini() {
+    const c = $('mini');
+    const pl = miniVisible && !app.xr.active ? construirPlanta() : null;
+    if (!pl) { c.style.display = 'none'; return; }
+    c.style.display = 'block';
+    c.style.top = ($('barra').getBoundingClientRect().bottom + 8) + 'px';
+    const dpr = window.devicePixelRatio || 1;
+    if (c.width !== Math.round(MINI * dpr)) { c.width = c.height = Math.round(MINI * dpr); }
+    const g = c.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, MINI, MINI);
+    const pad = 8, s = Math.min((MINI - 2 * pad) / pl.ancho, (MINI - 2 * pad) / pl.alto);
+    const ox = (MINI - pl.ancho * s) / 2, oz = (MINI - pl.alto * s) / 2;
+    const aPx = (x, z) => [ox + (x - pl.minX) * s, oz + (z - pl.minZ) * s];
+    g.imageSmoothingEnabled = false;
+    g.drawImage(pl.canvas, ox, oz, pl.ancho * s, pl.alto * s);
+    for (const it of elementos) {
+        if (!visible(it)) continue;
+        const [x, y] = aPx(it.pos[0], it.pos[2]);
+        g.beginPath(); g.arc(x, y, it.id === abierto ? 5 : 4, 0, Math.PI * 2);
+        g.fillStyle = it.color; g.fill(); g.lineWidth = 1.5; g.strokeStyle = '#0d1117'; g.stroke();
+    }
+    vistas.forEach((v, i) => {
+        if (v.dentro !== DENTRO) return;
+        const [x, y] = aPx(v.pos[0], v.pos[2]);
+        g.fillStyle = tour && tour.i === i ? '#ffffff' : '#8b949e'; g.fillRect(x - 3, y - 3, 6, 6);
+    });
+    const p = cam.getPosition(), f = cam.forward;
+    const [px, py] = aPx(p.x / ESCALA, p.z / ESCALA);
+    const ang = Math.atan2(f.z, f.x), medio = 0.52;   // abanico de ±30°
+    g.beginPath(); g.moveTo(px, py); g.arc(px, py, 26, ang - medio, ang + medio); g.closePath();
+    g.fillStyle = 'rgba(88,166,255,.28)'; g.fill();
+    g.beginPath(); g.arc(px, py, 4.5, 0, Math.PI * 2);
+    g.fillStyle = '#58a6ff'; g.fill(); g.lineWidth = 2; g.strokeStyle = '#ffffff'; g.stroke();
+}
+// Tocar el minimapa lleva la cámara ahí (por un camino libre de paredes)
+$('mini').addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    const pl = construirPlanta();
+    if (!pl) return;
+    const r = $('mini').getBoundingClientRect();
+    const pad = 8, s = Math.min((MINI - 2 * pad) / pl.ancho, (MINI - 2 * pad) / pl.alto);
+    const ox = (MINI - pl.ancho * s) / 2, oz = (MINI - pl.alto * s) / 2;
+    const x = pl.minX + (e.clientX - r.left - ox) / s, z = pl.minZ + (e.clientY - r.top - oz) / s;
+    if (DENTRO) {
+        const y = posDentro.y / ESCALA;
+        if (hayColision && chocaCuerpo(x, y, z)) { estado('Ahí hay una pared u objeto. Toca un punto libre del minimapa.'); return; }
+        anim = null;
+        irAVista({ dentro: true, pos: [x, y, z], yaw: orbita.yaw, pitch: orbita.pitch }, 0.45);   // desde el minimapa va más rápido que el recorrido
+    } else {
+        orbita.destino.set(x * ESCALA, orbita.destino.y, z * ESCALA);
+    }
+});
+$('btnMini').classList.toggle('on', miniVisible);
+$('btnMini').addEventListener('click', () => { miniVisible = !miniVisible; $('btnMini').classList.toggle('on', miniVisible); });
 
 // Dibuja puntos, líneas, etiquetas y la lista de medidas encima del 3D
 let paraCaptura = false;
@@ -1800,6 +2032,7 @@ app.on('update', (dt) => {
         actualizarPelota(dt);
         actualizarOrbita();
         dibujarMedidas();
+        dibujarMini();
     }
 });
 </script>

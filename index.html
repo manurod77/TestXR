@@ -76,6 +76,8 @@
       <button id="btnRecto" class="sec">Recto (Shift)</button>
     </div>
     <button id="btnCaptura" class="sec">Captura</button>
+    <button id="btnPelota" class="sec">Pelota (F)</button>
+    <button id="btnQuitarPelota" class="sec" style="display:none">Quitar pelota</button>
     <button id="btnAjustes" class="sec">Ajustes</button>
   </div>
   <div id="controlesAR">
@@ -805,7 +807,8 @@ canvas.addEventListener('pointermove', (e) => {
 let toque = null;
 canvas.addEventListener('pointerdown', (e) => { toque = punteros.size === 1 ? { x: e.clientX, y: e.clientY, t: performance.now() } : null; });
 canvas.addEventListener('pointerup', (e) => {
-    if (midiendo && toque && Math.hypot(e.clientX - toque.x, e.clientY - toque.y) < 6 && performance.now() - toque.t < 600) tomarPunto(e.clientX, e.clientY);
+    const corto = toque && Math.hypot(e.clientX - toque.x, e.clientY - toque.y) < 6 && performance.now() - toque.t < 600;
+    if (corto) { if (midiendo) tomarPunto(e.clientX, e.clientY); else golpearPelota(e.clientX, e.clientY); }
     toque = null;
 });
 
@@ -933,6 +936,127 @@ app.on('postrender', () => {
     }, 'image/png');
 });
 
+/* ---------- Pelota con física sencilla (rebota en la rejilla de colisión) ---------- */
+const PELOTA_R = 0.15;                       // radio en metros del modelo
+const pelota = { activa: false, p: new pc.Vec3(), v: new pc.Vec3(), q: new pc.Quat(), ent: null };
+const DIRS_PELOTA = [];
+for (const x of [-1, 0, 1]) for (const y of [-1, 0, 1]) for (const z of [-1, 0, 1]) if (x || y || z) DIRS_PELOTA.push(new pc.Vec3(x, y, z).normalize());
+
+function crearPelota() {
+    // Textura de pelota de playa: gajos de colores (sin luz, para que no dependa de la iluminación de la escena)
+    const cv = document.createElement('canvas'); cv.width = 256; cv.height = 128;
+    const c = cv.getContext('2d');
+    const gajos = ['#f85149', '#ffffff', '#f2cc60', '#ffffff', '#58a6ff', '#ffffff', '#3fb950', '#ffffff'];
+    gajos.forEach((col, i) => { c.fillStyle = col; c.fillRect(i * 32, 0, 32, 128); });
+    c.fillStyle = '#0d1117'; c.fillRect(0, 0, 256, 10); c.fillRect(0, 118, 256, 10);
+    const tex = new pc.Texture(device, { width: 256, height: 128, format: pc.PIXELFORMAT_RGBA8, mipmaps: true, addressU: pc.ADDRESS_REPEAT, addressV: pc.ADDRESS_CLAMP_TO_EDGE });
+    tex.setSource(cv);
+    const mat = new pc.StandardMaterial();
+    mat.diffuse = new pc.Color(0, 0, 0);
+    mat.emissive = new pc.Color(1, 1, 1);
+    mat.emissiveMap = tex;
+    mat.useLighting = false;
+    mat.update();
+    const e = new pc.Entity('pelota');
+    e.addComponent('render', { type: 'sphere', material: mat, castShadows: false });
+    e.setLocalScale(PELOTA_R * 2, PELOTA_R * 2, PELOTA_R * 2);
+    mundo.addChild(e);
+    pelota.ent = e;
+}
+function lanzarPelota() {
+    if (!cargado) return;
+    if (!pelota.ent) crearPelota();
+    const f = cam.forward;
+    const o = cam.getPosition().clone().mulScalar(1 / ESCALA);
+    pelota.p.set(o.x + f.x * 0.7, o.y + f.y * 0.7, o.z + f.z * 0.7);
+    pelota.v.set(f.x * 6, f.y * 6 + 1.5, f.z * 6);
+    pelota.activa = true;
+    pelota.ent.enabled = true;
+    $('btnQuitarPelota').style.display = 'inline-block';
+    estado('Pelota lanzada. Camina hacia ella para empujarla, toca sobre ella para patearla, F para lanzar otra vez.');
+}
+function quitarPelota() {
+    pelota.activa = false;
+    if (pelota.ent) pelota.ent.enabled = false;
+    $('btnQuitarPelota').style.display = 'none';
+}
+$('btnPelota').addEventListener('click', lanzarPelota);
+$('btnQuitarPelota').addEventListener('click', quitarPelota);
+window.addEventListener('keydown', (e) => { if (e.code === 'KeyF' && !e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey) lanzarPelota(); });
+
+// Normal de contacto: hacia afuera de los puntos de la superficie de la pelota que tocan algo sólido (null si no toca nada)
+function normalContacto(p) {
+    const n = new pc.Vec3();
+    let c = 0;
+    for (const d of DIRS_PELOTA) {
+        if (ocupado(p.x + d.x * PELOTA_R, p.y + d.y * PELOTA_R, p.z + d.z * PELOTA_R)) { n.sub(d); c++; }
+    }
+    if (!c) return null;
+    if (n.length() < 1e-6) return new pc.Vec3(0, 1, 0);
+    return n.normalize();
+}
+function pasoPelota(h) {
+    const P = pelota;
+    P.v.y -= 9.8 * h;
+    P.p.add(P.v.clone().mulScalar(h));
+    for (let it = 0; it < 4; it++) {
+        const n = normalContacto(P.p);
+        if (!n) break;
+        const vn = P.v.dot(n);
+        if (vn < 0) {
+            P.v.sub(n.clone().mulScalar(1.55 * vn));   // rebote con pérdida de energía
+            P.v.mulScalar(1 - 2.5 * h);                // rozamiento
+            if (n.y > 0.6 && P.v.length() < 0.3) P.v.set(0, 0, 0);   // reposo sobre el piso
+        }
+        P.p.add(n.clone().mulScalar(VOXEL * 0.5));      // sale de lo sólido
+    }
+}
+let antesPos = null;
+function actualizarPelota(dt) {
+    const P = pelota;
+    if (!P.activa || !hayRejilla) return;
+    dt = Math.min(dt, 0.05);
+    const pasos = Math.max(1, Math.ceil(dt / 0.006));
+    const h = dt / pasos;
+    for (let i = 0; i < pasos; i++) pasoPelota(h);
+    // El cuerpo del visitante empuja la pelota (solo en la vista interior)
+    if (DENTRO) {
+        const m = posDentro.clone().mulScalar(1 / ESCALA);
+        const vcuerpo = antesPos ? new pc.Vec3((m.x - antesPos.x) / dt, 0, (m.z - antesPos.z) / dt) : new pc.Vec3();
+        antesPos = m.clone();
+        const dx = P.p.x - m.x, dz = P.p.z - m.z, dist = Math.hypot(dx, dz), minD = PELOTA_R + RADIO_CUERPO;
+        if (dist < minD && P.p.y > ini.piso - 0.1 && P.p.y < m.y) {
+            const nx = dist > 1e-4 ? dx / dist : 1, nz = dist > 1e-4 ? dz / dist : 0;
+            P.p.x = m.x + nx * minD; P.p.z = m.z + nz * minD;
+            const vrel = (P.v.x - vcuerpo.x) * nx + (P.v.z - vcuerpo.z) * nz;
+            if (vrel < 0) { P.v.x -= 1.6 * vrel * nx; P.v.z -= 1.6 * vrel * nz; }
+            P.v.x += nx * 0.4; P.v.z += nz * 0.4;
+        }
+    }
+    // Se cayó fuera del modelo: vuelve a aparecer delante de la cámara
+    if (P.p.y < topes.min[1] - 4) lanzarPelota();
+    // Posición y giro visual (rueda según lo que avanza)
+    P.ent.setLocalPosition(P.p.x, P.p.y, P.p.z);
+    const vh = Math.hypot(P.v.x, P.v.z);
+    if (vh > 0.02) {
+        const giro = new pc.Quat().setFromAxisAngle(new pc.Vec3(P.v.z, 0, -P.v.x).normalize(), (vh * dt / PELOTA_R) * pc.math.RAD_TO_DEG);
+        P.q.mul2(giro, P.q);
+        P.ent.setLocalRotation(P.q);
+    }
+}
+// Un toque sobre la pelota la patea en la dirección en que mira la cámara
+function golpearPelota(px, py) {
+    const P = pelota;
+    if (!P.activa) return;
+    const r = canvas.getBoundingClientRect();
+    const o = cam.camera.screenToWorld(px - r.left, py - r.top, cam.camera.nearClip).mulScalar(1 / ESCALA);
+    const d = cam.camera.screenToWorld(px - r.left, py - r.top, cam.camera.farClip).mulScalar(1 / ESCALA).sub(o).normalize();
+    const oc = o.clone().sub(P.p);
+    const b = oc.dot(d), cc = oc.dot(oc) - (PELOTA_R * 1.4) * (PELOTA_R * 1.4);
+    if (b * b - cc < 0 || -b < 0) return;   // el rayo no toca la pelota
+    P.v.add(new pc.Vec3(d.x * 7, d.y * 7 + 2, d.z * 7));
+}
+
 /* ---------- Panel de ajustes ---------- */
 const CONTROLES = [
     { k: 'velocidad', t: 'Velocidad al caminar', min: 0.3, max: 12, paso: 0.1, f: (v) => v.toFixed(1) + ' m/s' },
@@ -996,6 +1120,7 @@ app.on('update', (dt) => {
         if (app.xr.type === pc.XRTYPE_VR) moverVR(dt);
     } else if (cargado) {
         moverTeclado(dt);
+        actualizarPelota(dt);
         actualizarOrbita();
         dibujarMedidas();
     }

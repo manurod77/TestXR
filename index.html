@@ -76,7 +76,9 @@ const SUELO = parseFloat(params.get('suelo')) || 0;
 const INICIO = (params.get('inicio') || '0,0').split(',').map(Number);
 const INICIO_X = isFinite(INICIO[0]) ? INICIO[0] : 0;
 const INICIO_Z = isFinite(INICIO[1]) ? INICIO[1] : 0;
-const DENTRO = params.get('dentro') === '1';
+const INICIO_DADO = params.has('inicio');
+const ini = { x: INICIO_X, z: INICIO_Z, piso: 0 };   // punto de arranque (metros del modelo); piso = altura del suelo ahí
+const DENTRO = params.get('dentro') !== '0';   // por defecto se entra al espacio; ?dentro=0 da la vista exterior
 const OJOS = parseFloat(params.get('ojos')) || 1.6;
 
 const $ = (id) => document.getElementById(id);
@@ -199,6 +201,27 @@ function cerrarColision() {
     topes.min = mn; topes.max = mx;
     hayColision = true;
 }
+// Busca un punto libre cerca del centro (en espiral) y le pone los ojos a altura de persona sobre el primer sólido de esa columna
+function elegirInicio() {
+    if (INICIO_DADO || !hayColision) return;
+    const cx = (topes.min[0] + topes.max[0]) / 2, cz = (topes.min[2] + topes.max[2]) / 2;
+    const probar = (x, z) => {
+        for (let y = topes.min[1]; y <= topes.max[1]; y += VOXEL) {
+            if (!ocupado(x, y, z)) continue;
+            const piso = y + VOXEL;                       // tope del primer sólido de la columna
+            if (!chocaCuerpo(x, piso + OJOS, z)) { ini.x = x; ini.z = z; ini.piso = piso; return true; }
+            return false;
+        }
+        return false;
+    };
+    for (let r = 0; r <= 8; r += 0.5) {
+        const pasos = r === 0 ? 1 : Math.ceil(r * 8);
+        for (let i = 0; i < pasos; i++) {
+            const a = (i / pasos) * Math.PI * 2;
+            if (probar(cx + Math.cos(a) * r, cz + Math.sin(a) * r)) return;
+        }
+    }
+}
 // ¿El cuerpo en (x, y, z) (metros del modelo) choca con algo sólido?
 function chocaCuerpo(x, y, z) {
     const r = RADIO_CUERPO;
@@ -222,7 +245,7 @@ function moverConColision(pos, dx, dy, dz) {
         if (hayColision && !atrapado && chocaCuerpo(pos.x / ESCALA, pos.y / ESCALA, pos.z / ESCALA)) pos[eje[e]] = antes;
     }
     if (COLISION) {
-        const piso = (DENTRO ? 0.3 : 0) * ESCALA;
+        const piso = (DENTRO ? ini.piso + 0.3 : 0) * ESCALA;
         if (pos.y < piso) pos.y = piso;
         if (hayColision) {
             pos.x = Math.min(Math.max(pos.x, (topes.min[0] - 1) * ESCALA), (topes.max[0] + 1) * ESCALA);
@@ -255,7 +278,7 @@ function ajustarVista(alto, radio) {
     orbita.dist = Math.max(radio * ESCALA * 2.2, 1.5);
     if (DENTRO) {
         orbita.pitch = 0;
-        posDentro.set(INICIO_X * ESCALA, OJOS * ESCALA, INICIO_Z * ESCALA);
+        posDentro.set(ini.x * ESCALA, (ini.piso + OJOS) * ESCALA, ini.z * ESCALA);
     }
     cargado = true;
     estado((DENTRO ? 'Listo. Arrastra para mirar, W A S D para moverte, E subir, Q bajar.' : 'Listo. Arrastra para girar, rueda para acercar, W A S D para desplazarte, E subir, Q bajar.') + (esIphone ? ' Este iPhone no admite WebXR en el navegador: solo vista en pantalla.' : ''));
@@ -284,6 +307,7 @@ if (HAY_SPLAT) {
         splatEntidad.setLocalPosition(-cx, h.y - cy - SUELO, -cz);
         if (COLISION && asset.resource.centers) agregarSplat(asset.resource.centers, splatEntidad.getLocalTransform());
         cerrarColision();
+        elegirInicio();
         ajustarVista(h.y, Math.max(h.x, h.y, h.z));
     });
     app.assets.add(asset);
@@ -314,6 +338,7 @@ if (MODELO_URL) {
         modeloEntidad.setLocalPosition(-c.x, h.y - c.y - SUELO, -c.z);
         if (COLISION) agregarMalla(entidad);
         cerrarColision();
+        elegirInicio();
         ajustarVista(h.y, Math.max(h.x, h.y, h.z));
     });
     app.assets.add(assetModelo);
@@ -540,7 +565,7 @@ app.xr.on('start', () => {
     } else {
         cam.setLocalPosition(0, 0, 0);
         cam.setLocalEulerAngles(0, 0, 0);
-        rig.setPosition(INICIO_X * ESCALA, 0, INICIO_Z * ESCALA);
+        rig.setPosition(ini.x * ESCALA, ini.piso * ESCALA, ini.z * ESCALA);
         rig.setEulerAngles(0, 0, 0);
         mundo.enabled = true;
         estado('VR: palanca izquierda para caminar, derecha para girar.');

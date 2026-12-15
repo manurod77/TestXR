@@ -13,10 +13,12 @@
   1. Deja este archivo y tu splat o tu malla en la misma carpeta (por ejemplo: mi_espacio.ply, mi_espacio.sog o mi_espacio.glb).
   2. Súbelas a un alojamiento con https (GitHub Pages, Netlify, Vercel). WebXR no funciona abriendo el
      archivo desde el disco ni con http en el visor o el celular.
-  3. Abre la dirección con el parámetro del archivo:
+  3. Abre la dirección. En GitHub Pages el visor encuentra solo el .glb y el splat del repositorio, con cualquier nombre.
+     Para elegir un archivo a mano, agrega el parámetro:
        https://tu-sitio/visor_splat_xr.html?splat=mi_espacio.ply
   4. Parámetros opcionales de la dirección:
-       splat=archivo       archivo del splat (.ply, .sog, .spz). Por defecto: splat.ply
+       splat=archivo       archivo del splat (.ply, .sog, .spz). Sin parámetros se detecta solo (GitHub Pages); si no, splat.ply
+       repo=usuario/repo   repositorio donde buscar los archivos solos (solo si no es GitHub Pages)
        modelo=archivo      archivo de malla (.glb) en lugar del splat; se ve con luz pareja y sin giro
        escala=1            escala del splat en VR y en la vista de escritorio (1 = tamaño del archivo)
        escalaAR=0.1        escala inicial en AR (0.1 = maqueta de mesa; 1 = tamaño real)
@@ -194,9 +196,51 @@ import * as pc from 'playcanvas';
 
 /* ---------- Parámetros de la dirección ---------- */
 const params = new URLSearchParams(location.search);
-const SPLAT_URL = params.get('splat') || 'splat.ply';
-const MODELO_URL = params.get('modelo');                 // malla .glb (opcional)
-const HAY_SPLAT = !!params.get('splat') || !MODELO_URL;  // sin parámetros se busca splat.ply
+/* Sin ?splat= ni ?modelo= el visor busca solo el archivo: en GitHub Pages lista los archivos del repositorio
+   (api.github.com) y abre el .glb y/o el splat que encuentre, sin importar el nombre.
+   Con ?repo=usuario/repositorio se puede indicar el repositorio a mano (otro alojamiento o pruebas). */
+async function esSplatPly(nombre) {
+    // un .ply puede ser splat o nube de puntos: se lee el encabezado (solo los primeros bytes)
+    const r = await fetch(encodeURI(nombre), { headers: { Range: 'bytes=0-8191' } });
+    if (!r.ok) return false;
+    const rd = r.body.getReader();
+    const { value } = await rd.read();
+    rd.cancel();
+    const t = new TextDecoder('latin1').decode(value.subarray(0, 8192));
+    return /scale_0/.test(t) || /element chunk/.test(t);
+}
+async function autodetectar() {
+    let owner, repo;
+    const forzado = params.get('repo');
+    if (forzado && forzado.includes('/')) { [owner, repo] = forzado.split('/'); }
+    else if (/\.github\.io$/i.test(location.hostname)) {
+        owner = location.hostname.split('.')[0];
+        const seg = location.pathname.split('/').filter(Boolean);
+        repo = (seg.length && !/\./.test(seg[0])) ? seg[0] : location.hostname;
+    } else return null;
+    const r = await fetch('https://api.github.com/repos/' + owner + '/' + repo + '/contents/');
+    if (!r.ok) return null;
+    const nombres = (await r.json()).filter(x => x.type === 'file').map(x => x.name).sort();
+    const glbs = nombres.filter(n => /\.glb$/i.test(n));
+    const comprimidos = nombres.filter(n => /\.(sog|spz)$/i.test(n));
+    const plys = nombres.filter(n => /\.ply$/i.test(n)).sort((a, b) => /compressed/i.test(b) - /compressed/i.test(a));
+    let splat = comprimidos[0] || null;
+    for (const n of plys) { if (splat) break; try { if (await esSplatPly(n)) splat = n; } catch (e) { /* se prueba el siguiente */ } }
+    return { splat, modelo: glbs[0] || null, otros: glbs.length > 1 ? glbs.slice(1) : [] };
+}
+let SPLAT_P = params.get('splat');
+let MODELO_P = params.get('modelo');
+let AUTO = null;
+if (!SPLAT_P && !MODELO_P) {
+    try {
+        AUTO = await autodetectar();
+        if (AUTO) { SPLAT_P = AUTO.splat; MODELO_P = AUTO.modelo; }
+    } catch (e) { console.warn('autodetección de archivos:', e); }
+}
+const SIN_ARCHIVO = !SPLAT_P && !MODELO_P;
+const SPLAT_URL = SPLAT_P || 'splat.ply';
+const MODELO_URL = MODELO_P;                             // malla .glb (opcional)
+const HAY_SPLAT = !!SPLAT_P || !MODELO_URL;
 const ESCALA = parseFloat(params.get('escala')) || 1;
 const ESCALA_AR = parseFloat(params.get('escalaAR')) || 0.1;
 const VOLTEAR = params.get('voltear') !== '0';
@@ -476,7 +520,9 @@ if (HAY_SPLAT) {
     estado('Cargando el splat: ' + SPLAT_URL + ' …');
     const asset = new pc.Asset('splat', 'gsplat', { url: SPLAT_URL });
     asset.on('error', (err) => {
-        estado('No se pudo cargar "' + SPLAT_URL + '". Revisa que el archivo esté junto a esta página y que la dirección tenga ?splat=nombre.ply. Detalle: ' + err);
+        estado(SIN_ARCHIVO
+            ? 'No encontré ningún .glb ni splat (.ply, .sog, .spz) junto a esta página. Sube tu archivo al mismo repositorio, o agrega ?modelo=nombre.glb o ?splat=nombre.ply a la dirección.'
+            : 'No se pudo cargar "' + SPLAT_URL + '". Revisa que el archivo esté junto a esta página y que la dirección tenga ?splat=nombre.ply. Detalle: ' + err);
     });
     asset.ready(() => {
         splatEntidad.addComponent('gsplat', { asset });
